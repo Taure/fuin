@@ -27,8 +27,10 @@ caller owns persistence, concurrency and transport.
 **OTP `crypto` only.** No dependencies and no NIFs. HKDF and HPKE (RFC 9180,
 base mode) are internal modules composed from `crypto` calls.
 
-**The ciphersuite is data.** Suite 0x0001 (X25519, AES-128-GCM, SHA-256,
-Ed25519) ships first. 0x0003 and 0x0002 follow. The rest are added on demand.
+**The ciphersuite is data.** A suite is a map naming a KEM, a hash, an AEAD
+and a signature scheme. All seven suites of RFC 9420 section 17.1 are
+supported, because OTP `crypto` has every primitive they name and the vectors
+cover all seven. No vector is filtered by suite.
 
 **The working group vectors are the gate.** They are fetched at a pinned
 commit of `mlswg/mls-implementations`, not vendored: the set is about 12 MB
@@ -64,7 +66,7 @@ storage, or a transport.
 - Passing the vectors shows the output is correct. It does not show the code
   is free of side channels or that a caller cannot misuse it. An external
   audit comes before anyone relies on it.
-- A vector for a suite or feature that is not supported is filtered by name in
-  the test. The filter list is the honest statement of what is missing.
+- A vector for a feature that is not supported is filtered by name in the
+  test. The filter list is the honest statement of what is missing.
 - If a stage-8 scenario turns out to need something listed as out, this ADR is
   superseded rather than the scenario skipped.

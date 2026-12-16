@@ -12,11 +12,15 @@ ADR 0001 passes.
 - Never write a cryptographic primitive. HKDF and HPKE are compositions of
   `crypto` calls, checked against RFC vectors.
 - A stage is done when its vector files pass, not before. Never skip a vector
-  silently: a suite or feature that is not supported is filtered by name, in
-  the test, where it can be read.
+  silently: a feature that is not supported is filtered by name, in the test,
+  where it can be read. All seven cipher suites run.
 - Secrets never appear in error terms, exceptions or logs. The library does
   not log.
 - Compare tags, MACs and hashes with `crypto:hash_equals/2`.
+- A function that takes a secret must not fail with `function_clause`: the
+  arguments land in the stack trace.
+- The type checker reads the tests too. A test that passes a wrong type on
+  purpose goes through `apply/3`.
 - Every PR runs the Taure gate, with `beam-security-reviewer` as a standing
   step.
 
