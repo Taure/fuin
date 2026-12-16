@@ -1,6 +1,6 @@
 -module(fuin_vectors).
 
--export([load/1, int/2, hex/2, list/2]).
+-export([load/1, int/2, hex/2, text/2, list/2, map/2, suite/1]).
 
 -spec load(string()) -> [json:decode_value()].
 load(Name) ->
@@ -26,6 +26,23 @@ hex(Vector, Key) ->
     case field(Vector, Key) of
         Hex when is_binary(Hex) -> binary:decode_hex(Hex)
     end.
+
+-spec text(json:decode_value(), binary()) -> binary().
+text(Vector, Key) ->
+    case field(Vector, Key) of
+        Text when is_binary(Text) -> Text
+    end.
+
+-spec map(json:decode_value(), binary()) -> #{binary() => json:decode_value()}.
+map(Vector, Key) ->
+    case field(Vector, Key) of
+        Map when is_map(Map) -> Map
+    end.
+
+-spec suite(json:decode_value()) -> fuin_suite:t().
+suite(Vector) ->
+    {ok, Suite} = fuin_suite:find(int(Vector, ~"cipher_suite")),
+    Suite.
 
 -spec list(json:decode_value(), binary()) -> [json:decode_value()].
 list(Vector, Key) ->
