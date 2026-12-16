@@ -80,18 +80,22 @@ outside_test() ->
 
 direct_path_test_() ->
     [
-        ?_assertEqual(climb(X, Leaves), fuin_tree_math:direct_path(X, Leaves))
+        ?_assertEqual(climb(X, Leaves, 8), fuin_tree_math:direct_path(X, Leaves))
      || Leaves <- [1, 2, 4, 8, 16, 64], X <- lists:seq(0, 2 * Leaves - 2)
     ].
 
-climb(X, Leaves) when X =:= Leaves - 1 -> [];
-climb(X, Leaves) ->
+climb(X, Leaves, _) when X =:= Leaves - 1 -> [];
+climb(X, Leaves, Steps) when Steps > 0 ->
     Parent = fuin_tree_math:parent(X, Leaves),
-    [Parent | climb(Parent, Leaves)].
+    [Parent | climb(Parent, Leaves, Steps - 1)].
 
 direct_path_outside_test() ->
     ?assertEqual([1, 3], fuin_tree_math:direct_path(0, 4)),
     ?assertEqual([], fuin_tree_math:direct_path(3, 4)),
     ?assertError(function_clause, fuin_tree_math:direct_path(7, 4)),
+    ?assertError(function_clause, fuin_tree_math:direct_path(8, 4)),
+    ?assertEqual([9, 11, 7], fuin_tree_math:direct_path(8, 8)),
+    ?assertEqual([13, 11, 7], fuin_tree_math:direct_path(14, 8)),
+    ?assertError(function_clause, fuin_tree_math:direct_path(15, 8)),
     ?assertError(function_clause, fuin_tree_math:direct_path(-1, 4)),
     ?assertError(function_clause, fuin_tree_math:direct_path(0, 3)).

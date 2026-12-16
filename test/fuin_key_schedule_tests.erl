@@ -141,10 +141,14 @@ sample_test() ->
 
 psk_count_test() ->
     Suite = suite(1),
-    Psk = {<<1, 0, 0>>, binary:copy(<<1>>, 32)},
-    ?assertMatch(<<_:32/binary>>, fuin_key_schedule:psk_secret(Suite, lists:duplicate(65535, Psk))),
+    Psk = binary:copy(<<1>>, 32),
+    ?assertMatch(
+        <<_:32/binary>>,
+        fuin_key_schedule:psk_secret(Suite, [{<<1, 0, 0>>, Psk} || _ <- lists:seq(1, 65535)])
+    ),
     ?assertError(
-        {badmatch, false}, fuin_key_schedule:psk_secret(Suite, lists:duplicate(65536, Psk))
+        {badmatch, false},
+        fuin_key_schedule:psk_secret(Suite, [{<<1, 0, 0>>, Psk} || _ <- lists:seq(1, 65536)])
     ).
 
 confirmation_tag_test_() ->
@@ -154,6 +158,26 @@ confirmation_tag_test_() ->
             fuin_key_schedule:confirmation_tag(suite(Id), ~"confirmation key", ~"confirmed hash")
         )
      || {Id, Hash} <- [{1, sha256}, {7, sha384}, {4, sha512}]
+    ].
+
+no_secret_in_trace_test_() ->
+    Secret = ~"SECRETSECRETSECRETSECRETSECRETSE",
+    [
+        ?_test(
+            begin
+                {_, Trace} = fuin_vectors:trace(fuin_key_schedule, Function, Args),
+                ?assertEqual(nomatch, binary:match(Trace, Secret))
+            end
+        )
+     || {Function, Args} <- [
+            {joiner, [#{}, Secret, Secret, ~"context"]},
+            {welcome, [#{}, Secret, Secret]},
+            {epoch, [#{}, Secret, Secret, ~"context"]},
+            {psk_secret, [suite(1), [{not_an_id, Secret}]]},
+            {psk_secret, [suite(1), [Secret]]},
+            {confirmation_tag, [#{}, Secret, ~"hash"]},
+            {sender_data, [suite(1), Secret, not_a_ciphertext]}
+        ]
     ].
 
 suite(Id) ->

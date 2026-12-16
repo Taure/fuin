@@ -5,6 +5,9 @@ The key schedule of RFC 9420 section 8.
 An epoch starts from the previous epoch's init secret, this epoch's commit
 secret, the PSK secret and the encoded GroupContext, and ends with the secrets
 in `t:epoch/0`.
+
+`KDF.Extract` is HMAC with the salt as the key, so the extractions here go
+through `fuin_suite:mac/3`.
 """.
 
 -export([
@@ -33,8 +36,8 @@ in `t:epoch/0`.
 }.
 
 -spec joiner(fuin_suite:t(), binary(), binary(), binary()) -> binary().
-joiner(#{hash := Hash} = Suite, Init, Commit, GroupContext) ->
-    Extracted = fuin_hkdf:extract(Hash, Init, Commit),
+joiner(Suite, Init, Commit, GroupContext) ->
+    Extracted = fuin_suite:mac(Suite, Init, Commit),
     fuin_crypto:expand_with_label(Suite, Extracted, ~"joiner", GroupContext, fuin_suite:nh(Suite)).
 
 -spec welcome(fuin_suite:t(), binary(), binary()) -> binary().
@@ -59,8 +62,8 @@ epoch(Suite, Joiner, Psk, GroupContext) ->
         authentication => fuin_crypto:derive_secret(Suite, Epoch, ~"authentication")
     }.
 
-member(#{hash := Hash}, Joiner, Psk) ->
-    fuin_hkdf:extract(Hash, Joiner, Psk).
+member(Suite, Joiner, Psk) ->
+    fuin_suite:mac(Suite, Joiner, Psk).
 
 -doc """
 Chains the PSKs of one Commit into the PSK secret, section 8.4. Each element
@@ -76,12 +79,14 @@ psk_secret(Suite, Psks) ->
 
 chain(_, [], _, _, Secret) ->
     Secret;
-chain(#{hash := Hash} = Suite, [{Index, {Id, Psk}} | Rest], Count, Zero, Secret) ->
-    Extracted = fuin_hkdf:extract(Hash, Zero, Psk),
+chain(Suite, [{Index, {Id, Psk}} | Rest], Count, Zero, Secret) when is_binary(Id) ->
+    Extracted = fuin_suite:mac(Suite, Zero, Psk),
     Input = fuin_crypto:expand_with_label(
         Suite, Extracted, ~"derived psk", <<Id/binary, Index:16, Count:16>>, fuin_suite:nh(Suite)
     ),
-    chain(Suite, Rest, Count, Zero, fuin_hkdf:extract(Hash, Input, Secret)).
+    chain(Suite, Rest, Count, Zero, fuin_suite:mac(Suite, Input, Secret));
+chain(_, _, _, _, _) ->
+    error(badarg).
 
 -spec exporter(fuin_suite:t(), binary(), binary(), binary(), non_neg_integer()) -> binary().
 exporter(Suite, Exporter, Label, Context, Length) ->
@@ -91,8 +96,8 @@ exporter(Suite, Exporter, Label, Context, Length) ->
     ).
 
 -spec external_key_pair(fuin_suite:t(), binary()) -> fuin_hpke:key_pair().
-external_key_pair(#{kem := Kem}, External) ->
-    fuin_hpke:derive_key_pair(Kem, External).
+external_key_pair(Suite, External) ->
+    fuin_hpke:derive_key_pair(Suite, External).
 
 -spec confirmation_tag(fuin_suite:t(), binary(), binary()) -> binary().
 confirmation_tag(Suite, ConfirmationKey, ConfirmedTranscriptHash) ->
