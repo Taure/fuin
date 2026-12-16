@@ -20,15 +20,15 @@ schedule(V) ->
 epochs(_, _, _, []) ->
     ok;
 epochs(#{id := Id} = Suite, GroupId, Init, [{Number, E} | Rest]) ->
-    Context = <<
-        1:16,
-        Id:16,
-        (fuin_codec:encode_vec(GroupId))/binary,
-        Number:64,
-        (fuin_codec:encode_vec(fuin_vectors:hex(E, ~"tree_hash")))/binary,
-        (fuin_codec:encode_vec(fuin_vectors:hex(E, ~"confirmed_transcript_hash")))/binary,
-        (fuin_codec:encode_vec(<<>>))/binary
-    >>,
+    Context = fuin_encode:group_context(#{
+        version => 1,
+        cipher_suite => Id,
+        group_id => GroupId,
+        epoch => Number,
+        tree_hash => fuin_vectors:hex(E, ~"tree_hash"),
+        confirmed_transcript_hash => fuin_vectors:hex(E, ~"confirmed_transcript_hash"),
+        extensions => []
+    }),
     ?assertEqual(fuin_vectors:hex(E, ~"group_context"), Context),
     Psk = fuin_vectors:hex(E, ~"psk_secret"),
     Joiner = fuin_key_schedule:joiner(
@@ -86,11 +86,9 @@ psk_test_() ->
 psk(V) ->
     Psks = [
         {
-            <<
-                1,
-                (fuin_codec:encode_vec(fuin_vectors:hex(P, ~"psk_id")))/binary,
-                (fuin_codec:encode_vec(fuin_vectors:hex(P, ~"psk_nonce")))/binary
-            >>,
+            fuin_encode:psk_id(
+                {external, fuin_vectors:hex(P, ~"psk_id"), fuin_vectors:hex(P, ~"psk_nonce")}
+            ),
             fuin_vectors:hex(P, ~"psk")
         }
      || P <- fuin_vectors:list(V, ~"psks")
