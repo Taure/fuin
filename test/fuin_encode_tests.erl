@@ -1,0 +1,374 @@
+-module(fuin_encode_tests).
+
+-include_lib("eunit/include/eunit.hrl").
+
+vectors_test_() ->
+    {timeout, 60, fun() ->
+        [
+            begin
+                {ok, Term, <<>>} = fuin_wire_cases:decode(Kind, Bytes),
+                ?assertEqual({Field, Bytes}, {Field, fuin_wire_cases:encode(Kind, Term)})
+            end
+         || {Field, Kind, Bytes} <- fuin_wire_cases:all()
+        ]
+    end}.
+
+group_context_test_() ->
+    [
+        ?_test(group_context(V, Numbered))
+     || V <- fuin_vectors:load("key-schedule"),
+        Numbered <- lists:enumerate(0, fuin_vectors:list(V, ~"epochs"))
+    ].
+
+group_context(V, {Epoch, E}) ->
+    ?assertEqual(
+        fuin_vectors:hex(E, ~"group_context"),
+        fuin_encode:group_context(#{
+            version => 1,
+            cipher_suite => fuin_vectors:int(V, ~"cipher_suite"),
+            group_id => fuin_vectors:hex(V, ~"group_id"),
+            epoch => Epoch,
+            tree_hash => fuin_vectors:hex(E, ~"tree_hash"),
+            confirmed_transcript_hash => fuin_vectors:hex(E, ~"confirmed_transcript_hash"),
+            extensions => []
+        })
+    ).
+
+psk_id_vector_test_() ->
+    [
+        ?_assertEqual(
+            <<
+                1,
+                (fuin_codec:encode_vec(fuin_vectors:hex(P, ~"psk_id")))/binary,
+                (fuin_codec:encode_vec(fuin_vectors:hex(P, ~"psk_nonce")))/binary
+            >>,
+            fuin_encode:psk_id(
+                {external, fuin_vectors:hex(P, ~"psk_id"), fuin_vectors:hex(P, ~"psk_nonce")}
+            )
+        )
+     || V <- fuin_vectors:load("psk_secret"),
+        P <- fuin_vectors:list(V, ~"psks")
+    ].
+
+message_test_() ->
+    Content = #{
+        group_id => ~"id",
+        epoch => 5,
+        sender => {member, 7},
+        authenticated_data => ~"a",
+        content => {application, ~"hi"}
+    },
+    Auth = #{signature => ~"sig", confirmation_tag => undefined},
+    Head = <<1:16, 1:16, 2, "id", 5:64>>,
+    Commit = {commit, #{proposals => [], path => undefined}},
+    Public = fun(C, A, Tag) ->
+        fuin_encode:message({public_message, #{content => C, auth => A, membership_tag => Tag}})
+    end,
+    [
+        ?_assertEqual(
+            <<Head/binary, 1, 7:32, 1, "a", 1, 2, "hi", 3, "sig", 3, "tag">>,
+            Public(Content, Auth, ~"tag")
+        ),
+        ?_assertEqual(
+            <<Head/binary, 2, 9:32, 1, "a", 1, 2, "hi", 3, "sig">>,
+            Public(Content#{sender := {external, 9}}, Auth, undefined)
+        ),
+        ?_assertEqual(
+            <<Head/binary, 3, 1, "a", 2, 3:16, 6:32, 3, "sig">>,
+            Public(
+                Content#{sender := new_member_proposal, content := {proposal, {remove, 6}}},
+                Auth,
+                undefined
+            )
+        ),
+        ?_assertEqual(
+            <<Head/binary, 4, 1, "a", 3, 0, 0, 3, "sig", 1, "t">>,
+            Public(
+                Content#{sender := new_member_commit, content := Commit},
+                Auth#{confirmation_tag := ~"t"},
+                undefined
+            )
+        ),
+        ?_assertError(function_clause, Public(Content, Auth, undefined)),
+        ?_assertError(
+            function_clause, Public(Content#{sender := {external, 9}}, Auth, ~"tag")
+        ),
+        ?_assertError(
+            function_clause, Public(Content#{sender := new_member_proposal}, Auth, ~"tag")
+        ),
+        ?_assertError(
+            function_clause, Public(Content#{sender := new_member_commit}, Auth, ~"tag")
+        ),
+        ?_assertError(function_clause, Public(Content#{content := Commit}, Auth, ~"tag")),
+        ?_assertError(
+            function_clause, Public(Content, Auth#{confirmation_tag := ~"t"}, ~"tag")
+        ),
+        ?_assertError(
+            function_clause,
+            Public(
+                Content#{content := {proposal, {remove, 6}}},
+                Auth#{confirmation_tag := ~"t"},
+                ~"tag"
+            )
+        )
+    ].
+
+private_message_test_() ->
+    [
+        ?_assertEqual(
+            <<1:16, 2:16, 2, "id", 5:64, Byte, 1, "a", 1, "s", 1, "c">>,
+            fuin_encode:message(
+                {private_message, #{
+                    group_id => ~"id",
+                    epoch => 5,
+                    content_type => Type,
+                    authenticated_data => ~"a",
+                    encrypted_sender_data => ~"s",
+                    ciphertext => ~"c"
+                }}
+            )
+        )
+     || {Byte, Type} <- [{1, application}, {2, proposal}, {3, commit}]
+    ].
+
+welcome_test() ->
+    ?assertEqual(
+        <<1:16, 3:16, 3:16, 11, 3, "ref", 3, "kem", 2, "ct", 4, "info">>,
+        fuin_encode:message(
+            {welcome, #{
+                cipher_suite => 3,
+                secrets => [#{new_member => ~"ref", encrypted_group_secrets => {~"kem", ~"ct"}}],
+                encrypted_group_info => ~"info"
+            }}
+        )
+    ).
+
+group_info_test() ->
+    Context = #{
+        version => 1,
+        cipher_suite => 2,
+        group_id => ~"id",
+        epoch => 3,
+        tree_hash => ~"tree",
+        confirmed_transcript_hash => ~"hash",
+        extensions => [{4, ~"x"}]
+    },
+    Encoded = <<1:16, 2:16, 2, "id", 3:64, 4, "tree", 4, "hash", 4, 4:16, 1, "x">>,
+    ?assertEqual(Encoded, fuin_encode:group_context(Context)),
+    GroupInfo = #{
+        group_context => Context,
+        extensions => [{5, ~"y"}, {6, <<>>}],
+        confirmation_tag => ~"tag",
+        signer => 8,
+        signature => ~"sig"
+    },
+    Rest = <<7, 5:16, 1, "y", 6:16, 0, 3, "tag", 8:32, 3, "sig">>,
+    ?assertEqual(<<Encoded/binary, Rest/binary>>, fuin_encode:group_info(GroupInfo)),
+    ?assertEqual(
+        <<1:16, 4:16, Encoded/binary, Rest/binary>>,
+        fuin_encode:message({group_info, GroupInfo})
+    ).
+
+leaf() ->
+    #{
+        encryption_key => ~"enc",
+        signature_key => ~"sig",
+        credential => {basic, ~"me"},
+        capabilities => #{
+            versions => [1],
+            cipher_suites => [1, 2],
+            extensions => [3],
+            proposals => [4, 5],
+            credentials => [6]
+        },
+        source => {key_package, 10, 20},
+        extensions => [],
+        signature => ~"ok"
+    }.
+
+leaf_node_test_() ->
+    Head = <<3, "enc", 3, "sig">>,
+    Capabilities = <<2, 1:16, 4, 1:16, 2:16, 2, 3:16, 4, 4:16, 5:16, 2, 6:16>>,
+    [
+        ?_assertEqual(
+            <<Head/binary, 1:16, 2, "me", Capabilities/binary, 1, 10:64, 20:64, 0, 2, "ok">>,
+            fuin_encode:leaf_node(leaf())
+        ),
+        ?_assertEqual(
+            <<Head/binary, 2:16, 5, 1, "a", 2, "bc", Capabilities/binary, 2, 0, 2, "ok">>,
+            fuin_encode:leaf_node((leaf())#{credential := {x509, [~"a", ~"bc"]}, source := update})
+        ),
+        ?_assertEqual(
+            <<Head/binary, 1:16, 2, "me", Capabilities/binary, 3, 4, "hash", 0, 2, "ok">>,
+            fuin_encode:leaf_node((leaf())#{source := {commit, ~"hash"}})
+        )
+    ].
+
+key_package_test() ->
+    Leaf = fuin_encode:leaf_node(leaf()),
+    KeyPackage = #{
+        version => 1,
+        cipher_suite => 7,
+        init_key => ~"init",
+        leaf_node => leaf(),
+        extensions => [{2, <<>>}],
+        signature => ~"sig"
+    },
+    Encoded = <<1:16, 7:16, 4, "init", Leaf/binary, 3, 2:16, 0, 3, "sig">>,
+    ?assertEqual(Encoded, fuin_encode:key_package(KeyPackage)),
+    ?assertEqual(<<1:16, 5:16, Encoded/binary>>, fuin_encode:message({key_package, KeyPackage})),
+    ?assertEqual(<<1:16, Encoded/binary>>, fuin_encode:proposal({add, KeyPackage})).
+
+proposal_test_() ->
+    Leaf = fuin_encode:leaf_node(leaf()),
+    [
+        ?_assertEqual(Bin, fuin_encode:proposal(Proposal))
+     || {Proposal, Bin} <- [
+            {{update, leaf()}, <<2:16, Leaf/binary>>},
+            {{remove, 9}, <<3:16, 9:32>>},
+            {{psk, {external, ~"id", ~"n"}}, <<4:16, 1, 2, "id", 1, "n">>},
+            {
+                {reinit, #{
+                    group_id => ~"id", version => 1, cipher_suite => 3, extensions => [{9, ~"x"}]
+                }},
+                <<5:16, 2, "id", 1:16, 3:16, 4, 9:16, 1, "x">>
+            },
+            {{external_init, ~"kem"}, <<6:16, 3, "kem">>},
+            {{group_context_extensions, [{9, ~"ab"}]}, <<7:16, 5, 9:16, 2, "ab">>}
+        ]
+    ].
+
+psk_id_test_() ->
+    [
+        ?_assertEqual(Bin, fuin_encode:psk_id(Id))
+     || {Id, Bin} <- [
+            {{external, ~"id", ~"n"}, <<1, 2, "id", 1, "n">>},
+            {{resumption, application, ~"g", 7, ~"n"}, <<2, 1, 1, "g", 7:64, 1, "n">>},
+            {{resumption, reinit, ~"g", 7, ~"n"}, <<2, 2, 1, "g", 7:64, 1, "n">>},
+            {{resumption, branch, ~"g", 7, ~"n"}, <<2, 3, 1, "g", 7:64, 1, "n">>}
+        ]
+    ].
+
+commit_test_() ->
+    Leaf = fuin_encode:leaf_node(leaf()),
+    [
+        ?_assertEqual(
+            <<12, 1, 3:16, 1:32, 2, 3, "ref", 0>>,
+            fuin_encode:commit(#{
+                proposals => [{proposal, {remove, 1}}, {reference, ~"ref"}], path => undefined
+            })
+        ),
+        ?_assertEqual(
+            <<0, 1, Leaf/binary, 10, 1, "k", 4, 1, "e", 1, "c", 1, "l", 0>>,
+            fuin_encode:commit(#{
+                proposals => [],
+                path => #{
+                    leaf_node => leaf(),
+                    nodes => [
+                        #{encryption_key => ~"k", encrypted_path_secret => [{~"e", ~"c"}]},
+                        #{encryption_key => ~"l", encrypted_path_secret => []}
+                    ]
+                }
+            })
+        )
+    ].
+
+group_secrets_test_() ->
+    [
+        ?_assertEqual(
+            <<4, "join", 0, 0>>,
+            fuin_encode:group_secrets(#{
+                joiner_secret => ~"join", path_secret => undefined, psks => []
+            })
+        ),
+        ?_assertEqual(
+            <<4, "join", 1, 4, "path", 6, 1, 2, "id", 1, "n">>,
+            fuin_encode:group_secrets(#{
+                joiner_secret => ~"join",
+                path_secret => ~"path",
+                psks => [{external, ~"id", ~"n"}]
+            })
+        )
+    ].
+
+no_secret_in_trace_test_() ->
+    Secret = ~"SECRETSECRETSECRETSECRETSECRETSE",
+    [
+        ?_test(
+            begin
+                {Reason, Trace} = fuin_vectors:trace(fuin_encode, group_secrets, [Term]),
+                ?assertEqual(badarg, Reason),
+                ?assertEqual(nomatch, binary:match(Trace, Secret))
+            end
+        )
+     || Term <- [
+            Secret,
+            #{joiner_secret => Secret},
+            #{joiner_secret => Secret, path_secret => undefined, psks => not_a_list},
+            #{joiner_secret => Secret, path_secret => not_a_secret, psks => []},
+            #{joiner_secret => not_a_secret, path_secret => Secret, psks => []},
+            #{joiner_secret => Secret, path_secret => undefined, psks => [bad]},
+            #{
+                joiner_secret => Secret,
+                path_secret => undefined,
+                psks => [{resumption, application, <<>>, 1 bsl 64, <<>>}]
+            }
+        ]
+    ].
+
+ratchet_tree_test_() ->
+    Leaf = fuin_encode:leaf_node(leaf()),
+    Parent = <<1, "k", 1, "h", 8, 1:32, 3:32>>,
+    Nodes = <<1, 1, Leaf/binary, 0, 1, 2, Parent/binary>>,
+    [
+        ?_assertEqual(
+            <<1:2, (byte_size(Nodes)):14, Nodes/binary>>,
+            fuin_encode:ratchet_tree([
+                {leaf, leaf()},
+                undefined,
+                {parent, #{
+                    encryption_key => ~"k", parent_hash => ~"h", unmerged_leaves => [1, 3]
+                }}
+            ])
+        ),
+        ?_assertEqual(<<0>>, fuin_encode:ratchet_tree([])),
+        ?_assertEqual(<<2, 0, 0>>, fuin_encode:ratchet_tree([undefined, undefined]))
+    ].
+
+%% A number that does not fit its field must fail, not wrap.
+range_test_() ->
+    Resumption = fun(Epoch) -> {resumption, application, <<>>, Epoch, <<>>} end,
+    [
+        ?_assertEqual(<<3:16, 0:32>>, fuin_encode:proposal({remove, 0})),
+        ?_assertEqual(<<3:16, 16#FFFFFFFF:32>>, fuin_encode:proposal({remove, 16#FFFFFFFF})),
+        ?_assertEqual(
+            <<7:16, 3, 16#FFFF:16, 0>>,
+            fuin_encode:proposal({group_context_extensions, [{16#FFFF, <<>>}]})
+        ),
+        ?_assertEqual(
+            <<7:16, 3, 0:16, 0>>, fuin_encode:proposal({group_context_extensions, [{0, <<>>}]})
+        ),
+        ?_assertEqual(
+            <<2, 1, 0, 16#FFFFFFFFFFFFFFFF:64, 0>>,
+            fuin_encode:psk_id(Resumption(16#FFFFFFFFFFFFFFFF))
+        ),
+        ?_assertEqual(<<2, 1, 0, 0:64, 0>>, fuin_encode:psk_id(Resumption(0)))
+    ] ++
+        [
+            ?_assertError(function_clause, apply(fuin_encode, Function, [Term]))
+         || {Function, Term} <- [
+                {proposal, {remove, 1 bsl 32}},
+                {proposal, {remove, -1}},
+                {proposal, {remove, 1.0}},
+                {proposal, {group_context_extensions, [{1 bsl 16, <<>>}]}},
+                {proposal, {group_context_extensions, [{-1, <<>>}]}},
+                {psk_id, Resumption(1 bsl 64)},
+                {psk_id, Resumption(-1)}
+            ]
+        ].
+
+strict_list_test() ->
+    ?assertError(
+        {badmatch, not_an_extension},
+        apply(fuin_encode, proposal, [{group_context_extensions, [{1, <<>>}, not_an_extension]}])
+    ).
