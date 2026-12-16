@@ -2,17 +2,15 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
--import(fuin_vectors, [int/2, hex/2]).
-
 header_test_() ->
     [
-        {integer_to_list(int(V, ~"length")), ?_test(header(V))}
+        {integer_to_list(fuin_vectors:int(V, ~"length")), ?_test(header(V))}
      || V <- fuin_vectors:load("deserialization")
     ].
 
 header(V) ->
-    Header = hex(V, ~"vlbytes_header"),
-    Length = int(V, ~"length"),
+    Header = fuin_vectors:hex(V, ~"vlbytes_header"),
+    Length = fuin_vectors:int(V, ~"length"),
     ?assertEqual({ok, Length, <<>>}, fuin_codec:decode_varint(Header)),
     ?assertEqual(Header, fuin_codec:encode_varint(Length)).
 
@@ -76,3 +74,11 @@ malformed_vec_test_() ->
             <<3:2, 0:6>>
         ]
     ].
+
+not_binary_test() ->
+    try apply(fuin_codec, encode_vec, [[~"secret"]]) of
+        _ -> error(should_fail)
+    catch
+        error:badarg:Stack ->
+            ?assertEqual(nomatch, re:run(io_lib:format("~p", [Stack]), "secret"))
+    end.
