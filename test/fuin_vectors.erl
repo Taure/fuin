@@ -9,7 +9,7 @@ load(Name) ->
     case file:read_file(Path) of
         {ok, Json} ->
             case json:decode(Json) of
-                Vectors when is_list(Vectors) -> Vectors
+                [_ | _] = Vectors -> Vectors
             end;
         {error, Reason} ->
             error({no_vectors, Path, Reason, "run scripts/vectors.sh"})
