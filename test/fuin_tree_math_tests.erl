@@ -2,37 +2,29 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
--import(fuin_vectors, [int/2, list/2]).
-
 vector_test_() ->
     [
-        {integer_to_list(int(V, ~"n_leaves")), ?_test(tree(V))}
+        {integer_to_list(fuin_vectors:int(V, ~"n_leaves")), ?_test(tree(V))}
      || V <- fuin_vectors:load("tree-math")
     ].
 
 tree(V) ->
-    Leaves = int(V, ~"n_leaves"),
+    Leaves = fuin_vectors:int(V, ~"n_leaves"),
     Width = fuin_tree_math:node_width(Leaves),
     Root = fuin_tree_math:root(Leaves),
     Nodes = lists:seq(0, Width - 1),
-    ?assertEqual(int(V, ~"n_nodes"), Width),
-    ?assertEqual(int(V, ~"root"), Root),
-    ?assertEqual(list(V, ~"left"), [left(X) || X <- Nodes]),
-    ?assertEqual(list(V, ~"right"), [right(X) || X <- Nodes]),
-    ?assertEqual(list(V, ~"parent"), [parent(X, Leaves, Root) || X <- Nodes]),
-    ?assertEqual(list(V, ~"sibling"), [sibling(X, Leaves, Root) || X <- Nodes]).
+    ?assertEqual(fuin_vectors:int(V, ~"n_nodes"), Width),
+    ?assertEqual(fuin_vectors:int(V, ~"root"), Root),
+    ?assertEqual(fuin_vectors:list(V, ~"left"), [left(X) || X <- Nodes]),
+    ?assertEqual(fuin_vectors:list(V, ~"right"), [right(X) || X <- Nodes]),
+    ?assertEqual(fuin_vectors:list(V, ~"parent"), [parent(X, Leaves, Root) || X <- Nodes]),
+    ?assertEqual(fuin_vectors:list(V, ~"sibling"), [sibling(X, Leaves, Root) || X <- Nodes]).
 
-left(X) ->
-    case fuin_tree_math:level(X) of
-        0 -> null;
-        _ -> fuin_tree_math:left(X)
-    end.
+left(X) when X band 1 =:= 0 -> null;
+left(X) -> fuin_tree_math:left(X).
 
-right(X) ->
-    case fuin_tree_math:level(X) of
-        0 -> null;
-        _ -> fuin_tree_math:right(X)
-    end.
+right(X) when X band 1 =:= 0 -> null;
+right(X) -> fuin_tree_math:right(X).
 
 parent(Root, _, Root) -> null;
 parent(X, Leaves, _) -> fuin_tree_math:parent(X, Leaves).
@@ -44,20 +36,44 @@ level_test() ->
     ?assertEqual(
         [0, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2, 0, 1, 0],
         [fuin_tree_math:level(X) || X <- lists:seq(0, 14)]
-    ).
+    ),
+    ?assertError(function_clause, fuin_tree_math:level(-1)).
 
-width_test() ->
-    ?assertEqual(1, fuin_tree_math:node_width(1)),
-    ?assertEqual(5, fuin_tree_math:node_width(3)),
-    ?assertError(function_clause, fuin_tree_math:node_width(0)).
+in_tree_test() ->
+    ?assertEqual(
+        [false, true, true, true, true, true, true, true, false],
+        [fuin_tree_math:in_tree(X, 4) || X <- lists:seq(-1, 7)]
+    ),
+    ?assert(fuin_tree_math:in_tree(0, 1)),
+    ?assertNot(fuin_tree_math:in_tree(1, 1)),
+    ?assertNot(fuin_tree_math:in_tree(0, 0)),
+    ?assertNot(fuin_tree_math:in_tree(0, 3)),
+    ?assertNot(fuin_tree_math:in_tree(0, -4)).
 
-uneven_root_test() ->
-    ?assertEqual([0, 1, 3, 3, 7, 7, 7, 7, 15], [fuin_tree_math:root(N) || N <- lists:seq(1, 9)]).
+full_tree_test_() ->
+    [
+        [
+            ?_assertError(function_clause, fuin_tree_math:node_width(Leaves)),
+            ?_assertError(function_clause, fuin_tree_math:root(Leaves)),
+            ?_assertError(function_clause, fuin_tree_math:parent(0, Leaves)),
+            ?_assertError(function_clause, fuin_tree_math:sibling(0, Leaves))
+        ]
+     || Leaves <- [-2, 0, 3, 5, 6, 7]
+    ].
 
 no_answer_test() ->
-    ?assertError(function_clause, fuin_tree_math:root(0)),
     ?assertError(function_clause, fuin_tree_math:left(4)),
     ?assertError(function_clause, fuin_tree_math:right(4)),
-    ?assertError({badmatch, true}, fuin_tree_math:parent(7, 8)),
-    ?assertError({badmatch, true}, fuin_tree_math:sibling(7, 8)),
-    ?assertError({badmatch, true}, fuin_tree_math:parent(0, 1)).
+    ?assertError(function_clause, fuin_tree_math:parent(7, 8)),
+    ?assertError(function_clause, fuin_tree_math:sibling(7, 8)),
+    ?assertError(function_clause, fuin_tree_math:parent(0, 1)).
+
+outside_test() ->
+    ?assertError(function_clause, fuin_tree_math:left(-1)),
+    ?assertError(function_clause, fuin_tree_math:right(-1)),
+    ?assertError(function_clause, fuin_tree_math:parent(7, 4)),
+    ?assertError(function_clause, fuin_tree_math:parent(8, 4)),
+    ?assertError(function_clause, fuin_tree_math:parent(100, 2)),
+    ?assertError(function_clause, fuin_tree_math:parent(-1, 4)),
+    ?assertError(function_clause, fuin_tree_math:sibling(8, 4)),
+    ?assertEqual(5, fuin_tree_math:parent(6, 4)).
