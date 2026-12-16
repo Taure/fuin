@@ -86,8 +86,37 @@ length_test() ->
     ?assertEqual(<<>>, fuin_hkdf:expand(sha256, Prk, ~"info", 0)),
     ?assertEqual(255 * 32, byte_size(Longest)),
     ?assertEqual(binary:part(Longest, 0, 33), fuin_hkdf:expand(sha256, Prk, ~"info", 33)),
-    ?assertError({badmatch, false}, fuin_hkdf:expand(sha256, Prk, ~"info", 255 * 32 + 1)),
+    ?assertError(badarg, fuin_hkdf:expand(sha256, Prk, ~"info", 255 * 32 + 1)),
     ?assertEqual(255 * 64, byte_size(fuin_hkdf:expand(sha512, Prk, ~"info", 255 * 64))),
-    ?assertError({badmatch, false}, fuin_hkdf:expand(sha512, Prk, ~"info", 255 * 64 + 1)).
+    ?assertError(badarg, fuin_hkdf:expand(sha512, Prk, ~"info", 255 * 64 + 1)).
+
+hmac_test() ->
+    ?assertEqual(
+        crypto:mac(hmac, sha256, ~"key", ~"data"), fuin_hkdf:hmac(sha256, ~"key", ~"data")
+    ),
+    ?assertEqual(
+        fuin_hkdf:hmac(sha384, ~"key", ~"data"), fuin_hkdf:extract(sha384, ~"key", ~"data")
+    ).
+
+no_secret_in_trace_test_() ->
+    Secret = ~"SECRETSECRETSECRETSECRETSECRETSE",
+    [
+        ?_assertMatch(
+            {badarg, Trace} when is_binary(Trace),
+            hidden(fuin_vectors:trace(fuin_hkdf, Function, Args), Secret)
+        )
+     || {Function, Args} <- [
+            {hmac, [sha256, Secret, not_data]},
+            {hmac, [no_hash, Secret, ~"data"]},
+            {extract, [sha256, Secret, not_data]},
+            {expand, [sha256, Secret, not_info, 32]},
+            {expand, [sha256, Secret, ~"info", 255 * 32 + 1]},
+            {expand, [sha256, Secret, ~"info", long]}
+        ]
+    ].
+
+hidden({Reason, Trace}, Secret) ->
+    nomatch = binary:match(Trace, Secret),
+    {Reason, Trace}.
 
 hex(Hex) -> binary:decode_hex(Hex).

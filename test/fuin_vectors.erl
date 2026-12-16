@@ -1,6 +1,6 @@
 -module(fuin_vectors).
 
--export([load/1, int/2, hex/2, text/2, list/2, map/2, suite/1]).
+-export([load/1, int/2, hex/2, text/2, list/2, map/2, suite/1, trace/3]).
 
 -spec load(string()) -> [json:decode_value()].
 load(Name) ->
@@ -52,3 +52,16 @@ list(Vector, Key) ->
 
 field(Vector, Key) when is_map(Vector) ->
     maps:get(Key, Vector).
+
+-doc """
+Calls a function that must fail and returns the failure with its stack trace
+printed, so a test can check that no argument reached it.
+""".
+-spec trace(module(), atom(), [term()]) -> {term(), binary()}.
+trace(Module, Function, Args) ->
+    try apply(Module, Function, Args) of
+        Value -> error({should_fail, Value})
+    catch
+        error:Reason:Stack ->
+            {Reason, iolist_to_binary(io_lib:format("~0p ~0p", [Reason, Stack]))}
+    end.

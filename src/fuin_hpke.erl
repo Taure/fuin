@@ -12,23 +12,43 @@ and so is an all-zero shared secret (RFC 9180 section 7.1.4).
 -export_type([key_pair/0]).
 
 -type key_pair() :: {Public :: binary(), Private :: binary()}.
--type kem() :: fuin_suite:kem().
-
--spec derive_key_pair(kem(), binary()) -> key_pair().
-derive_key_pair(Kem, Ikm) ->
+-spec derive_key_pair(fuin_suite:t(), binary()) -> key_pair().
+derive_key_pair(Suite, Ikm) ->
+    Kem = kem(Suite),
     Prk = labeled_extract(kem_hash(Kem), kem_suite(Kem), <<>>, ~"dkp_prk", Ikm),
     Private = private(Kem, Prk),
-    {public(Kem, Private), Private}.
+    {public_key(Kem, Private), Private}.
 
--spec public(kem(), binary()) -> binary().
-public(Kem, Private) ->
-    case crypto:generate_key(ecdh, curve(Kem), Private) of
-        {Public, _} when is_binary(Public) -> Public
+-doc "Fails for a private key that is the wrong size or out of range.".
+-spec public(fuin_suite:t(), binary()) -> binary().
+public(Suite, Private) ->
+    public_key(kem(Suite), Private).
+
+public_key(Kem, Private) ->
+    try usable(Kem, Private) andalso crypto:generate_key(ecdh, curve(Kem), Private) of
+        {Public, _} when is_binary(Public) -> Public;
+        _ -> error(invalid_private_key)
+    catch
+        error:_ -> error(invalid_private_key)
     end.
+
+usable(Kem, Private) when Kem =:= x25519; Kem =:= x448 ->
+    is_binary(Private) andalso byte_size(Private) =:= nsk(Kem);
+usable(Kem, Private) ->
+    is_binary(Private) andalso byte_size(Private) =:= nsk(Kem) andalso
+        in_range(binary:decode_unsigned(Private), order(Kem)).
+
+in_range(Scalar, Order) ->
+    Scalar > 0 andalso Scalar < Order.
+
+order(Kem) ->
+    {_, _, _, Order, _} = crypto:ec_curve(curve(Kem)),
+    binary:decode_unsigned(Order).
 
 -spec seal(fuin_suite:t(), binary(), binary(), binary(), binary()) ->
     {ok, Enc :: binary(), Ciphertext :: binary()} | {error, invalid_key}.
-seal(#{kem := Kem} = Suite, Recipient, Info, Aad, Plaintext) ->
+seal(Suite, Recipient, Info, Aad, Plaintext) ->
+    Kem = kem(Suite),
     {Enc, Ephemeral} = generate(Kem),
     maybe
         {ok, Dh} ?= dh(Kem, Recipient, Ephemeral),
@@ -37,15 +57,20 @@ seal(#{kem := Kem} = Suite, Recipient, Info, Aad, Plaintext) ->
         {ok, Enc, fuin_suite:seal(Suite, Key, Nonce, Aad, Plaintext)}
     end.
 
+-doc "Fails for a private key that is the wrong size or out of range.".
 -spec open(fuin_suite:t(), binary(), binary(), binary(), binary(), binary()) ->
     {ok, binary()} | {error, invalid_key | decrypt}.
-open(#{kem := Kem} = Suite, Enc, Private, Info, Aad, Ciphertext) ->
+open(Suite, Enc, Private, Info, Aad, Ciphertext) ->
+    Kem = kem(Suite),
+    Public = public_key(Kem, Private),
     maybe
         {ok, Dh} ?= dh(Kem, Enc, Private),
-        Shared = shared(Kem, Dh, <<Enc/binary, (public(Kem, Private))/binary>>),
+        Shared = shared(Kem, Dh, <<Enc/binary, Public/binary>>),
         {Key, Nonce} = schedule(Suite, Shared, Info),
         fuin_suite:open(Suite, Key, Nonce, Aad, Ciphertext)
     end.
+
+kem(#{kem := Kem}) -> Kem.
 
 generate(Kem) ->
     case crypto:generate_key(ecdh, curve(Kem)) of
@@ -72,9 +97,9 @@ well_formed(_, _) ->
     false.
 
 nonzero(Dh) ->
-    case binary:copy(<<0>>, byte_size(Dh)) of
-        Dh -> {error, invalid_key};
-        _ -> {ok, Dh}
+    case crypto:hash_equals(Dh, binary:copy(<<0>>, byte_size(Dh))) of
+        true -> {error, invalid_key};
+        false -> {ok, Dh}
     end.
 
 shared(Kem, Dh, Context) ->
@@ -83,7 +108,8 @@ shared(Kem, Dh, Context) ->
     Prk = labeled_extract(Hash, Suite, <<>>, ~"eae_prk", Dh),
     labeled_expand(Hash, Suite, Prk, ~"shared_secret", Context, fuin_hkdf:nh(Hash)).
 
-schedule(#{kem := Kem, hash := Hash, aead := Aead} = Suite, Shared, Info) ->
+schedule(Suite, Shared, Info) ->
+    #{kem := Kem, hash := Hash, aead := Aead} = Suite,
     Id = <<"HPKE", (kem_id(Kem)):16, (kdf_id(Hash)):16, (aead_id(Aead)):16>>,
     PskIdHash = labeled_extract(Hash, Id, <<>>, ~"psk_id_hash", <<>>),
     InfoHash = labeled_extract(Hash, Id, <<>>, ~"info_hash", Info),
@@ -96,17 +122,18 @@ schedule(#{kem := Kem, hash := Hash, aead := Aead} = Suite, Shared, Info) ->
 private(Kem, Prk) when Kem =:= x25519; Kem =:= x448 ->
     labeled_expand(kem_hash(Kem), kem_suite(Kem), Prk, ~"sk", <<>>, nsk(Kem));
 private(Kem, Prk) ->
-    {_, _, _, Order, _} = crypto:ec_curve(curve(Kem)),
-    candidate(Kem, Prk, binary:decode_unsigned(Order), 0).
+    candidate(Kem, Prk, order(Kem), 0).
 
 candidate(Kem, Prk, Order, Counter) when Counter < 256 ->
     <<First, Rest/binary>> =
         labeled_expand(kem_hash(Kem), kem_suite(Kem), Prk, ~"candidate", <<Counter>>, nsk(Kem)),
     Private = <<(First band mask(Kem)), Rest/binary>>,
-    case binary:decode_unsigned(Private) of
-        Scalar when Scalar > 0, Scalar < Order -> Private;
-        _ -> candidate(Kem, Prk, Order, Counter + 1)
-    end.
+    case in_range(binary:decode_unsigned(Private), Order) of
+        true -> Private;
+        false -> candidate(Kem, Prk, Order, Counter + 1)
+    end;
+candidate(_, _, _, _) ->
+    error(derive_key_pair).
 
 labeled_extract(Hash, Suite, Salt, Label, Ikm) ->
     fuin_hkdf:extract(Hash, Salt, <<"HPKE-v1", Suite/binary, Label/binary, Ikm/binary>>).

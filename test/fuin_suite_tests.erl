@@ -41,6 +41,27 @@ hash_test_() ->
      || #{hash := Hash} = S <- suites()
     ].
 
+check_mac_test_() ->
+    [
+        ?_test(
+            begin
+                Mac = fuin_suite:mac(S, ~"key", ~"abc"),
+                Size = byte_size(Mac) - 1,
+                <<Short:Size/binary, Last>> = Mac,
+                ?assert(fuin_suite:check_mac(S, ~"key", ~"abc", Mac)),
+                ?assertNot(fuin_suite:check_mac(S, ~"key", ~"abd", Mac)),
+                ?assertNot(fuin_suite:check_mac(S, ~"kez", ~"abc", Mac)),
+                ?assertNot(fuin_suite:check_mac(S, ~"key", ~"abc", Short)),
+                ?assertNot(fuin_suite:check_mac(S, ~"key", ~"abc", <<Mac/binary, 0>>)),
+                ?assertNot(fuin_suite:check_mac(S, ~"key", ~"abc", <<>>)),
+                ?assertNot(
+                    fuin_suite:check_mac(S, ~"key", ~"abc", <<Short/binary, (Last bxor 1)>>)
+                )
+            end
+        )
+     || S <- suites()
+    ].
+
 aead_test_() ->
     [{integer_to_list(Id), ?_test(aead(S))} || #{id := Id} = S <- suites()].
 
@@ -81,6 +102,139 @@ signature(#{sig := Sig} = S) ->
     ?assertNot(fuin_suite:verify(S, Public, ~"message", ~"not a signature")),
     ?assertNot(fuin_suite:verify(S, <<>>, ~"message", Signature)),
     ?assertNot(fuin_suite:verify(S, ~"not a key", ~"message", Signature)).
+
+sized_test_() ->
+    [{integer_to_list(Id), ?_test(sized(S))} || #{id := Id} = S <- suites()].
+
+sized(S) ->
+    Key = binary:copy(<<1>>, fuin_suite:nk(S)),
+    Nonce = binary:copy(<<2>>, fuin_suite:nn(S)),
+    Sealed = fuin_suite:seal(S, Key, Nonce, <<>>, ~"plaintext"),
+    [
+        begin
+            ?assertError(badarg, fuin_suite:seal(S, K, N, <<>>, ~"plaintext")),
+            ?assertError(badarg, fuin_suite:open(S, K, N, <<>>, Sealed))
+        end
+     || {K, N} <- [
+            {<<Key/binary, 0>>, Nonce},
+            {binary:part(Key, 0, 15), Nonce},
+            {<<>>, Nonce},
+            {Key, <<Nonce/binary, 0>>},
+            {Key, binary:part(Nonce, 0, 11)},
+            {Key, <<>>}
+        ]
+    ].
+
+no_secret_in_trace_test_() ->
+    Secret = ~"SECRETSECRETSECRETSECRETSECRETSE",
+    {ok, S} = fuin_suite:find(3),
+    Nonce = binary:copy(<<2>>, 12),
+    [
+        ?_assertMatch(
+            {_, Trace} when is_binary(Trace),
+            hidden(fuin_vectors:trace(fuin_suite, Function, Args), Secret)
+        )
+     || {Function, Args} <- [
+            {mac, [#{}, Secret, ~"data"]},
+            {mac, [S, Secret, not_data]},
+            {check_mac, [#{}, Secret, ~"data", ~"tag"]},
+            {seal, [#{}, Secret, Nonce, <<>>, ~"plaintext"]},
+            {seal, [S, Secret, <<>>, <<>>, ~"plaintext"]},
+            {seal, [S, Secret, Nonce, <<>>, not_plaintext]},
+            {seal, [S, Secret, Nonce, not_aad, ~"plaintext"]},
+            {seal, [S, binary:part(Secret, 0, 31), Nonce, <<>>, ~"plaintext"]},
+            {seal, [S, binary:copy(<<1>>, 32), Nonce, <<>>, {not_iodata, Secret}]},
+            {open, [#{}, Secret, Nonce, <<>>, binary:copy(<<0>>, 32)]},
+            {open, [S, Secret, <<>>, <<>>, binary:copy(<<0>>, 32)]},
+            {open, [S, Secret, Nonce, not_aad, binary:copy(<<0>>, 32)]},
+            {sign, [#{}, Secret, ~"message"]},
+            {sign, [S, Secret, not_a_message]}
+        ]
+    ].
+
+hidden({Reason, Trace}, Secret) ->
+    nomatch = binary:match(Trace, Secret),
+    {Reason, Trace}.
+
+encoding_test_() ->
+    [
+        {integer_to_list(Id), ?_test(encoding(S))}
+     || #{id := Id, sig := Sig} = S <- suites(), Sig =/= ed25519, Sig =/= ed448
+    ].
+
+encoding(#{sig := Sig} = S) ->
+    {<<4, Point/binary>> = Public, Private} = key_pair(Sig),
+    Half = byte_size(Point) div 2,
+    <<X:Half/binary, Y:Half/binary>> = Point,
+    Parity = binary:last(Y) band 1,
+    Signature = fuin_suite:sign(S, Private, ~"message"),
+    ?assert(fuin_suite:verify(S, Public, ~"message", Signature)),
+    ?assertNot(fuin_suite:verify(S, <<(2 + Parity), X/binary>>, ~"message", Signature)),
+    ?assertNot(fuin_suite:verify(S, <<(6 + Parity), Point/binary>>, ~"message", Signature)),
+    ?assertNot(fuin_suite:verify(S, <<Public/binary, 0>>, ~"message", Signature)),
+    ?assertNot(fuin_suite:verify(S, Point, ~"message", Signature)).
+
+eddsa_size_test_() ->
+    [
+        ?_test(
+            begin
+                {Public, Private} = key_pair(Sig),
+                Signature = fuin_suite:sign(S, Private, ~"message"),
+                ?assertEqual(Size, byte_size(Public)),
+                ?assert(fuin_suite:verify(S, Public, ~"message", Signature)),
+                ?assertNot(fuin_suite:verify(S, <<Public/binary, 0>>, ~"message", Signature)),
+                ?assertNot(
+                    fuin_suite:verify(S, binary:part(Public, 0, Size - 1), ~"message", Signature)
+                )
+            end
+        )
+     || #{sig := Sig} = S <- suites(), {Sig1, Size} <- [{ed25519, 32}, {ed448, 57}], Sig =:= Sig1
+    ].
+
+small_order_test_() ->
+    P = 1 bsl 255 - 19,
+    [
+        ?_test(small_order(<<(Y bor (Sign bsl 255)):256/little>>))
+     || Y <- [
+            0,
+            1,
+            P - 1,
+            P,
+            P + 1,
+            binary:decode_unsigned(
+                binary:decode_hex(
+                    ~"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"
+                ),
+                little
+            ),
+            binary:decode_unsigned(
+                binary:decode_hex(
+                    ~"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"
+                ),
+                little
+            )
+        ],
+        Sign <- [0, 1]
+    ].
+
+%% Under a key of small order, OpenSSL takes this one signature for a good
+%% share of all messages. Find such a message, then see it refused.
+small_order(Key) ->
+    {ok, S} = fuin_suite:find(1),
+    Forged = <<1, 0:(31 * 8), 0:(32 * 8)>>,
+    [Message | _] = [
+        M
+     || N <- lists:seq(1, 64),
+        M <- [integer_to_binary(N)],
+        crypto:verify(eddsa, none, M, Forged, [Key, ed25519])
+    ],
+    ?assertNot(fuin_suite:verify(S, Key, Message, Forged)).
+
+out_of_range_test() ->
+    {ok, S} = fuin_suite:find(1),
+    Forged = <<1, 0:(31 * 8), 0:(32 * 8)>>,
+    ?assertNot(fuin_suite:verify(S, <<(1 bsl 255 - 1):256/little>>, ~"message", Forged)),
+    ?assertNot(fuin_suite:verify(S, <<(1 bsl 256 - 1):256/little>>, ~"message", Forged)).
 
 basics_test_() ->
     [

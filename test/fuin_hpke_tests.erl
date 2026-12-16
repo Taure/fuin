@@ -12,11 +12,11 @@ rfc9180_test_() ->
     ].
 
 derive(#{suite := Id, ikm_e := IkmE, pk_e := PkE, ikm_r := IkmR, pk_r := PkR, sk_r := SkR}) ->
-    #{kem := Kem} = suite(Id),
-    ?assertEqual({hex(PkR), hex(SkR)}, fuin_hpke:derive_key_pair(Kem, hex(IkmR))),
-    {Ephemeral, _} = fuin_hpke:derive_key_pair(Kem, hex(IkmE)),
+    Suite = suite(Id),
+    ?assertEqual({hex(PkR), hex(SkR)}, fuin_hpke:derive_key_pair(Suite, hex(IkmR))),
+    {Ephemeral, _} = fuin_hpke:derive_key_pair(Suite, hex(IkmE)),
     ?assertEqual(hex(PkE), Ephemeral),
-    ?assertEqual(hex(PkR), fuin_hpke:public(Kem, hex(SkR))).
+    ?assertEqual(hex(PkR), fuin_hpke:public(Suite, hex(SkR))).
 
 known(#{suite := Id, sk_r := SkR, enc := Enc, info := Info, aad := Aad, pt := Pt, ct := Ct}) ->
     ?assertEqual(
@@ -60,9 +60,9 @@ basics_test_() ->
 
 basics(V) ->
     T = fuin_vectors:map(V, ~"encrypt_with_label"),
-    #{kem := Kem} = Suite = fuin_vectors:suite(V),
+    Suite = fuin_vectors:suite(V),
     Private = fuin_vectors:hex(T, ~"priv"),
-    ?assertEqual(fuin_vectors:hex(T, ~"pub"), fuin_hpke:public(Kem, Private)),
+    ?assertEqual(fuin_vectors:hex(T, ~"pub"), fuin_hpke:public(Suite, Private)),
     ?assertEqual(
         {ok, fuin_vectors:hex(T, ~"plaintext")},
         fuin_crypto:decrypt_with_label(
@@ -78,8 +78,8 @@ basics(V) ->
 round_trip_test_() ->
     [{integer_to_list(Id), ?_test(round_trip(suite(Id)))} || Id <- lists:seq(1, 7)].
 
-round_trip(#{kem := Kem} = Suite) ->
-    {Public, Private} = fuin_hpke:derive_key_pair(Kem, crypto:strong_rand_bytes(66)),
+round_trip(Suite) ->
+    {Public, Private} = fuin_hpke:derive_key_pair(Suite, crypto:strong_rand_bytes(66)),
     {ok, Enc, Sealed} = fuin_hpke:seal(Suite, Public, ~"info", ~"aad", ~"plaintext"),
     {ok, Other, Again} = fuin_hpke:seal(Suite, Public, ~"info", ~"aad", ~"plaintext"),
     ?assertEqual(byte_size(Public), byte_size(Enc)),
@@ -91,10 +91,24 @@ round_trip(#{kem := Kem} = Suite) ->
 
 derived_size_test_() ->
     [
-        ?_assertEqual({Npk, Nsk}, sizes(fuin_hpke:derive_key_pair(Kem, ~"input keying material")))
-     || {Kem, Npk, Nsk} <- [
-            {x25519, 32, 32}, {x448, 56, 56}, {p256, 65, 32}, {p384, 97, 48}, {p521, 133, 66}
-        ]
+        ?_assertEqual(
+            {Npk, Nsk}, sizes(fuin_hpke:derive_key_pair(suite(Id), ~"input keying material"))
+        )
+     || {Id, Npk, Nsk} <- [{1, 32, 32}, {4, 56, 56}, {2, 65, 32}, {7, 97, 48}, {5, 133, 66}]
+    ].
+
+external_test_() ->
+    [
+        ?_assertEqual(
+            fuin_vectors:hex(E, ~"external_pub"),
+            element(
+                1,
+                fuin_hpke:derive_key_pair(
+                    fuin_vectors:suite(V), fuin_vectors:hex(E, ~"external_secret")
+                )
+            )
+        )
+     || V <- fuin_vectors:load("key-schedule"), E <- fuin_vectors:list(V, ~"epochs")
     ].
 
 sizes({Public, Private}) ->
@@ -109,16 +123,16 @@ bad_key_test_() ->
      || Id <- lists:seq(1, 7), Bad <- bad_keys(suite(Id))
     ].
 
-bad_key(#{kem := Kem} = Suite, Bad) ->
-    {_, Private} = fuin_hpke:derive_key_pair(Kem, ~"input keying material"),
+bad_key(Suite, Bad) ->
+    {_, Private} = fuin_hpke:derive_key_pair(Suite, ~"input keying material"),
     ?assertEqual({error, invalid_key}, fuin_hpke:seal(Suite, Bad, ~"info", ~"aad", ~"plaintext")),
     ?assertEqual(
         {error, invalid_key},
         fuin_hpke:open(Suite, Bad, Private, ~"info", ~"aad", binary:copy(<<0>>, 32))
     ).
 
-bad_keys(#{kem := Kem}) when Kem =:= x25519; Kem =:= x448 ->
-    {Public, _} = fuin_hpke:derive_key_pair(Kem, ~"input keying material"),
+bad_keys(#{kem := Kem} = Suite) when Kem =:= x25519; Kem =:= x448 ->
+    {Public, _} = fuin_hpke:derive_key_pair(Suite, ~"input keying material"),
     Size = byte_size(Public),
     [
         <<>>,
@@ -126,8 +140,8 @@ bad_keys(#{kem := Kem}) when Kem =:= x25519; Kem =:= x448 ->
         binary:part(Public, 0, Size - 1),
         <<Public/binary, 0>>
     ];
-bad_keys(#{kem := Kem}) ->
-    {<<4, Point/binary>> = Public, _} = fuin_hpke:derive_key_pair(Kem, ~"input keying material"),
+bad_keys(Suite) ->
+    {<<4, Point/binary>> = Public, _} = fuin_hpke:derive_key_pair(Suite, ~"input keying material"),
     Size = byte_size(Point),
     Half = Size div 2,
     <<X:Half/binary, Y:Half/binary>> = Point,
@@ -142,6 +156,59 @@ bad_keys(#{kem := Kem}) ->
         <<0, Point/binary>>,
         <<4, X/binary, (binary:copy(<<0>>, Half))/binary>>,
         <<4, (binary:copy(<<0>>, Size))/binary>>
+    ].
+
+private_key_test_() ->
+    [
+        {
+            lists:flatten(io_lib:format("~p ~p", [Id, byte_size(Bad)])),
+            ?_test(
+                begin
+                    ?assertError(invalid_private_key, fuin_hpke:public(suite(Id), Bad)),
+                    {Public, _} = fuin_hpke:derive_key_pair(suite(Id), ~"input keying material"),
+                    {Reason, Trace} = fuin_vectors:trace(fuin_hpke, open, [
+                        suite(Id), Public, Bad, ~"info", ~"aad", binary:copy(<<0>>, 32)
+                    ]),
+                    ?assertEqual(invalid_private_key, Reason),
+                    ?assertEqual(nomatch, binary:match(Trace, ~"SECRET"))
+                end
+            )
+        }
+     || Id <- lists:seq(1, 7), Bad <- bad_private(suite(Id))
+    ].
+
+bad_private(#{kem := Kem} = Suite) when Kem =:= x25519; Kem =:= x448 ->
+    {_, Private} = fuin_hpke:derive_key_pair(Suite, ~"input keying material"),
+    [<<>>, ~"SECRET", <<Private/binary, 0>>, binary:part(Private, 0, byte_size(Private) - 1)];
+bad_private(Suite) ->
+    {_, Private} = fuin_hpke:derive_key_pair(Suite, ~"input keying material"),
+    Size = byte_size(Private),
+    [
+        <<>>,
+        ~"SECRET",
+        binary:copy(<<0>>, Size),
+        binary:copy(<<255>>, Size),
+        <<0, Private/binary>>,
+        binary:part(Private, 1, Size - 1)
+    ].
+
+no_secret_in_trace_test_() ->
+    Secret = ~"SECRETSECRETSECRETSECRETSECRETSE",
+    {Public, _} = fuin_hpke:derive_key_pair(suite(1), ~"input keying material"),
+    [
+        ?_test(
+            begin
+                {_, Trace} = fuin_vectors:trace(fuin_hpke, Function, Args),
+                ?assertEqual(nomatch, binary:match(Trace, ~"SECRET"))
+            end
+        )
+     || {Function, Args} <- [
+            {seal, [#{}, Public, ~"info", ~"aad", Secret]},
+            {seal, [suite(1), Public, ~"info", not_aad, Secret]},
+            {open, [#{}, Public, Secret, ~"info", ~"aad", binary:copy(<<0>>, 32)]},
+            {derive_key_pair, [#{}, Secret]},
+            {public, [#{}, Secret]}
+        ]
     ].
 
 suite(Id) ->

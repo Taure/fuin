@@ -12,6 +12,8 @@ another.
     derive_secret/3,
     derive_tree_secret/5,
     ref_hash/3,
+    key_package_ref/2,
+    proposal_ref/2,
     sign_with_label/4,
     verify_with_label/5,
     encrypt_with_label/5,
@@ -20,19 +22,34 @@ another.
 
 -spec expand_with_label(fuin_suite:t(), binary(), binary(), binary(), non_neg_integer()) ->
     binary().
-expand_with_label(#{hash := Hash}, Secret, Label, Context, Length) ->
+expand_with_label(Suite, Secret, Label, Context, Length) ->
+    #{hash := Hash} = Suite,
     fuin_hkdf:expand(Hash, Secret, <<Length:16, (labeled(Label, Context))/binary>>, Length).
 
 -spec derive_secret(fuin_suite:t(), binary(), binary()) -> binary().
 derive_secret(Suite, Secret, Label) ->
     expand_with_label(Suite, Secret, Label, <<>>, fuin_suite:nh(Suite)).
 
+-doc "Fails for a generation that does not fit in 32 bits, where it would wrap.".
 -spec derive_tree_secret(
-    fuin_suite:t(), binary(), binary(), non_neg_integer(), non_neg_integer()
+    fuin_suite:t(), binary(), binary(), 0..16#FFFFFFFF, non_neg_integer()
 ) -> binary().
 derive_tree_secret(Suite, Secret, Label, Generation, Length) ->
+    true = is_integer(Generation) andalso Generation >= 0 andalso Generation =< 16#FFFFFFFF,
     expand_with_label(Suite, Secret, Label, <<Generation:32>>, Length).
 
+-spec key_package_ref(fuin_suite:t(), binary()) -> binary().
+key_package_ref(Suite, KeyPackage) ->
+    ref_hash(Suite, ~"MLS 1.0 KeyPackage Reference", KeyPackage).
+
+-spec proposal_ref(fuin_suite:t(), binary()) -> binary().
+proposal_ref(Suite, AuthenticatedContent) ->
+    ref_hash(Suite, ~"MLS 1.0 Proposal Reference", AuthenticatedContent).
+
+-doc """
+Takes the whole label. Unlike the other functions here it does not add the
+`MLS 1.0 ` prefix. Use `key_package_ref/2` or `proposal_ref/2`.
+""".
 -spec ref_hash(fuin_suite:t(), binary(), binary()) -> binary().
 ref_hash(Suite, Label, Value) ->
     fuin_suite:hash(Suite, <<

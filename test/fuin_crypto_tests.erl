@@ -108,3 +108,48 @@ encrypt_with_label(V) ->
             Suite, Private, Label, <<Context/binary, 0>>, KemOutput, Ciphertext
         )
     ).
+
+refs_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    ?assertEqual(
+        fuin_crypto:ref_hash(Suite, ~"MLS 1.0 KeyPackage Reference", ~"value"),
+        fuin_crypto:key_package_ref(Suite, ~"value")
+    ),
+    ?assertEqual(
+        fuin_crypto:ref_hash(Suite, ~"MLS 1.0 Proposal Reference", ~"value"),
+        fuin_crypto:proposal_ref(Suite, ~"value")
+    ).
+
+generation_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    Secret = binary:copy(<<1>>, 32),
+    ?assertMatch(
+        <<_:16/binary>>,
+        fuin_crypto:derive_tree_secret(Suite, Secret, ~"key", 16#FFFFFFFF, 16)
+    ),
+    ?assertError(
+        {badmatch, false},
+        fuin_crypto:derive_tree_secret(Suite, Secret, ~"key", 16#100000000, 16)
+    ),
+    ?assertError({badmatch, false}, fuin_crypto:derive_tree_secret(Suite, Secret, ~"key", -1, 16)).
+
+no_secret_in_trace_test_() ->
+    Secret = ~"SECRETSECRETSECRETSECRETSECRETSE",
+    {ok, Suite} = fuin_suite:find(1),
+    [
+        ?_test(
+            begin
+                {_, Trace} = fuin_vectors:trace(fuin_crypto, Function, Args),
+                ?assertEqual(nomatch, binary:match(Trace, Secret))
+            end
+        )
+     || {Function, Args} <- [
+            {expand_with_label, [#{}, Secret, ~"label", <<>>, 32]},
+            {expand_with_label, [Suite, Secret, ~"label", <<>>, 255 * 32 + 1]},
+            {derive_secret, [#{}, Secret, ~"label"]},
+            {derive_tree_secret, [#{}, Secret, ~"label", 0, 32]},
+            {derive_tree_secret, [Suite, Secret, ~"label", 16#100000000, 32]},
+            {sign_with_label, [#{}, Secret, ~"label", ~"content"]},
+            {decrypt_with_label, [#{}, Secret, ~"label", <<>>, <<>>, <<>>]}
+        ]
+    ].
