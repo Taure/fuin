@@ -77,3 +77,21 @@ outside_test() ->
     ?assertError(function_clause, fuin_tree_math:parent(-1, 4)),
     ?assertError(function_clause, fuin_tree_math:sibling(8, 4)),
     ?assertEqual(5, fuin_tree_math:parent(6, 4)).
+
+direct_path_test_() ->
+    [
+        ?_assertEqual(climb(X, Leaves), fuin_tree_math:direct_path(X, Leaves))
+     || Leaves <- [1, 2, 4, 8, 16, 64], X <- lists:seq(0, 2 * Leaves - 2)
+    ].
+
+climb(X, Leaves) when X =:= Leaves - 1 -> [];
+climb(X, Leaves) ->
+    Parent = fuin_tree_math:parent(X, Leaves),
+    [Parent | climb(Parent, Leaves)].
+
+direct_path_outside_test() ->
+    ?assertEqual([1, 3], fuin_tree_math:direct_path(0, 4)),
+    ?assertEqual([], fuin_tree_math:direct_path(3, 4)),
+    ?assertError(function_clause, fuin_tree_math:direct_path(7, 4)),
+    ?assertError(function_clause, fuin_tree_math:direct_path(-1, 4)),
+    ?assertError(function_clause, fuin_tree_math:direct_path(0, 3)).
