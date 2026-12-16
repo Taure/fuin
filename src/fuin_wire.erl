@@ -44,6 +44,9 @@ The rules:
     content/0,
     framed_content/0,
     auth/0,
+    wire_format/0,
+    authenticated_content/0,
+    sender_data/0,
     public_message/0,
     private_message/0,
     group_context/0,
@@ -152,6 +155,19 @@ The rules:
 
 -doc "The confirmation tag is there for a commit and `undefined` otherwise.".
 -type auth() :: #{signature := binary(), confirmation_tag := binary() | undefined}.
+
+-doc "The wire format a piece of content is signed for.".
+-type wire_format() :: public_message | private_message.
+
+-doc "Content with its signature, whichever way it travelled.".
+-type authenticated_content() :: #{
+    wire_format := wire_format(),
+    content := framed_content(),
+    auth := auth()
+}.
+
+-doc "Who sent a PrivateMessage, and with which key of their ratchet.".
+-type sender_data() :: #{leaf := u32(), generation := u32(), reuse_guard := <<_:32>>}.
 
 -doc "The membership tag is there for a member sender and `undefined` otherwise.".
 -type public_message() :: #{

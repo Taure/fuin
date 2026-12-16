@@ -25,6 +25,9 @@ the size of the input.
 
 -export([
     message/1,
+    authenticated_content/1,
+    private_content/2,
+    sender_data/1,
     key_package/1,
     leaf_node/1,
     proposal/1,
@@ -43,6 +46,9 @@ the size of the input.
 
 -spec message(binary()) -> whole(fuin_wire:message()).
 message(Bin) -> whole(read_message(Bin)).
+
+-spec authenticated_content(binary()) -> whole(fuin_wire:authenticated_content()).
+authenticated_content(Bin) -> whole(read_authenticated_content(Bin)).
 
 -spec key_package(binary()) -> whole(fuin_wire:key_package()).
 key_package(Bin) -> whole(read_key_package(Bin)).
@@ -105,6 +111,44 @@ read_message(<<1:16, 4:16, Bin/binary>>) -> tagged(group_info, read_group_info(B
 read_message(<<1:16, 5:16, Bin/binary>>) -> tagged(key_package, read_key_package(Bin));
 read_message(_) -> {error, malformed}.
 
+read_authenticated_content(<<Number:16, Bin0/binary>>) ->
+    maybe
+        {ok, Wire} ?= wire_format(Number),
+        {ok, #{content := Body} = Content, Bin1} ?= framed_content(Bin0),
+        {ok, Auth, Rest} ?= auth(Body, Bin1),
+        {ok, #{wire_format => Wire, content => Content, auth => Auth}, Rest}
+    else
+        _ -> {error, malformed}
+    end;
+read_authenticated_content(_) ->
+    {error, malformed}.
+
+wire_format(1) -> {ok, public_message};
+wire_format(2) -> {ok, private_message};
+wire_format(_) -> {error, malformed}.
+
+-doc """
+The plaintext of a PrivateMessage: the content, its signature, and padding
+that must be all zero.
+""".
+-spec private_content(fuin_wire:content_type(), binary()) ->
+    {ok, fuin_wire:content(), fuin_wire:auth()} | {error, malformed}.
+private_content(Type, Bin0) ->
+    maybe
+        {ok, Body, Bin1} ?= body(Type, Bin0),
+        {ok, Auth, Padding} ?= auth(Body, Bin1),
+        true ?= Padding =:= <<0:(bit_size(Padding))>>,
+        {ok, Body, Auth}
+    else
+        _ -> {error, malformed}
+    end.
+
+-spec sender_data(binary()) -> {ok, fuin_wire:sender_data()} | {error, malformed}.
+sender_data(<<Leaf:32, Generation:32, Guard:4/binary>>) ->
+    {ok, #{leaf => Leaf, generation => Generation, reuse_guard => Guard}};
+sender_data(_) ->
+    {error, malformed}.
+
 public_message(Bin0) ->
     maybe
         {ok, #{sender := Sender, content := Body} = Content, Bin1} ?= framed_content(Bin0),
@@ -143,10 +187,19 @@ sender(<<3, Rest/binary>>) -> {ok, new_member_proposal, Rest};
 sender(<<4, Rest/binary>>) -> {ok, new_member_commit, Rest};
 sender(_) -> {error, malformed}.
 
-content(<<1, Bin/binary>>) -> tagged(application, vec(Bin));
-content(<<2, Bin/binary>>) -> tagged(proposal, read_proposal(Bin));
-content(<<3, Bin/binary>>) -> tagged(commit, read_commit(Bin));
-content(_) -> {error, malformed}.
+content(<<Byte, Bin/binary>>) ->
+    maybe
+        {ok, Type} ?= content_type(Byte),
+        body(Type, Bin)
+    else
+        _ -> {error, malformed}
+    end;
+content(_) ->
+    {error, malformed}.
+
+body(application, Bin) -> tagged(application, vec(Bin));
+body(proposal, Bin) -> tagged(proposal, read_proposal(Bin));
+body(commit, Bin) -> tagged(commit, read_commit(Bin)).
 
 auth(Body, Bin0) ->
     maybe
