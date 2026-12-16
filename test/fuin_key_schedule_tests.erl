@@ -147,8 +147,32 @@ psk_count_test() ->
         fuin_key_schedule:psk_secret(Suite, [{<<1, 0, 0>>, Psk} || _ <- lists:seq(1, 65535)])
     ),
     ?assertError(
-        {badmatch, false},
+        badarg,
         fuin_key_schedule:psk_secret(Suite, [{<<1, 0, 0>>, Psk} || _ <- lists:seq(1, 65536)])
+    ).
+
+check_confirmation_tag_test() ->
+    Suite = suite(1),
+    Tag = fuin_key_schedule:confirmation_tag(Suite, ~"confirmation key", ~"confirmed hash"),
+    ?assert(
+        fuin_key_schedule:check_confirmation_tag(
+            Suite, ~"confirmation key", ~"confirmed hash", Tag
+        )
+    ),
+    ?assertNot(
+        fuin_key_schedule:check_confirmation_tag(
+            Suite, ~"confirmation kez", ~"confirmed hash", Tag
+        )
+    ),
+    ?assertNot(
+        fuin_key_schedule:check_confirmation_tag(
+            Suite, ~"confirmation key", ~"confirmed hasi", Tag
+        )
+    ),
+    ?assertNot(
+        fuin_key_schedule:check_confirmation_tag(
+            Suite, ~"confirmation key", ~"confirmed hash", binary:part(Tag, 0, 31)
+        )
     ).
 
 confirmation_tag_test_() ->
@@ -175,6 +199,10 @@ no_secret_in_trace_test_() ->
             {epoch, [#{}, Secret, Secret, ~"context"]},
             {psk_secret, [suite(1), [{not_an_id, Secret}]]},
             {psk_secret, [suite(1), [Secret]]},
+            {psk_secret, [suite(1), apply(erlang, '++', [[{<<1, 0, 0>>, Secret}], improper])]},
+            {psk_secret, [suite(1), {<<1, 0, 0>>, Secret}]},
+            {psk_secret, [suite(1), Secret]},
+            {check_confirmation_tag, [#{}, Secret, ~"hash", ~"tag"]},
             {confirmation_tag, [#{}, Secret, ~"hash"]},
             {sender_data, [suite(1), Secret, not_a_ciphertext]}
         ]

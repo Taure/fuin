@@ -1,6 +1,6 @@
 -module(fuin_vectors).
 
--export([load/1, int/2, hex/2, text/2, list/2, map/2, suite/1, trace/3]).
+-export([load/1, int/2, hex/2, text/2, list/2, map/2, suite/1, trace/3, bare/3]).
 
 -spec load(string()) -> [json:decode_value()].
 load(Name) ->
@@ -64,4 +64,18 @@ trace(Module, Function, Args) ->
     catch
         error:Reason:Stack ->
             {Reason, iolist_to_binary(io_lib:format("~0p ~0p", [Reason, Stack]))}
+    end.
+
+-doc """
+Calls a function that must fail and returns the reason, after checking that
+no frame of the stack trace carries arguments.
+""".
+-spec bare(module(), atom(), [term()]) -> term().
+bare(Module, Function, Args) ->
+    try apply(Module, Function, Args) of
+        Value -> error({should_fail, Value})
+    catch
+        error:Reason:Stack ->
+            [] = [Frame || {_, _, Arity, _} = Frame <- Stack, not is_integer(Arity)],
+            Reason
     end.

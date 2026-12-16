@@ -66,27 +66,103 @@ window_test() ->
     Tree = tree(4, 3),
     ?assertEqual({error, too_far}, fuin_secret_tree:take(Tree, 0, application, 4)),
     {ok, Key3, Nonce3, Tree1} = fuin_secret_tree:take(Tree, 0, application, 3),
-    ?assertEqual({error, too_far}, fuin_secret_tree:take(Tree1, 0, application, 5)),
-    {ok, Key4, Nonce4, _} = fuin_secret_tree:take(Tree1, 0, application, 4),
-    ?assertNotEqual({Key3, Nonce3}, {Key4, Nonce4}),
-    {ok, _, _, Tree2} = fuin_secret_tree:take(Tree1, 0, application, 1),
-    {ok, _, _, Tree3} = fuin_secret_tree:take(Tree2, 0, application, 5),
-    ?assertEqual({error, too_far}, fuin_secret_tree:take(Tree3, 0, application, 7)),
-    {ok, _, _, Tree4} = fuin_secret_tree:take(Tree3, 0, application, 0),
-    {ok, _, _, Tree5} = fuin_secret_tree:take(Tree4, 0, application, 2),
-    ?assertEqual({error, used}, fuin_secret_tree:take(Tree5, 0, application, 2)),
-    ?assertEqual({error, used}, fuin_secret_tree:take(Tree5, 0, application, 5)),
-    {ok, _, _, _} = fuin_secret_tree:take(Tree5, 0, application, 8),
-    ?assertEqual({error, too_far}, fuin_secret_tree:take(Tree5, 0, application, 9)),
-    {ok, _, _, _} = fuin_secret_tree:take(Tree5, 0, application, 4),
+    ?assertEqual({error, too_far}, fuin_secret_tree:take(Tree1, 0, application, 8)),
+    {ok, Key1, Nonce1, _} = fuin_secret_tree:take(Tree1, 0, application, 1),
+    ?assertNotEqual({Key3, Nonce3}, {Key1, Nonce1}),
+    {ok, _, _, Tree2} = fuin_secret_tree:take(Tree1, 0, application, 7),
+    ?assertEqual({error, too_far}, fuin_secret_tree:take(Tree2, 0, application, 12)),
+    ?assertMatch({ok, _, _, _}, fuin_secret_tree:take(Tree2, 0, application, 11)),
     ?assertEqual({error, too_far}, fuin_secret_tree:take(tree(4, 0), 0, application, 1)),
-    ?assertMatch({ok, _, _, _}, fuin_secret_tree:take(tree(4, 0), 0, application, 0)).
+    {ok, _, _, Next} = fuin_secret_tree:take(tree(4, 0), 0, application, 0),
+    ?assertMatch({ok, _, _, _}, fuin_secret_tree:take(Next, 0, application, 1)).
+
+%% Three keys are kept. A fourth skipped key pushes out the oldest.
+evict_test() ->
+    {ok, _, _, Tree1} = fuin_secret_tree:take(tree(4, 3), 0, application, 3),
+    ?assertMatch({ok, _, _, _}, fuin_secret_tree:take(Tree1, 0, application, 0)),
+    {ok, _, _, Tree2} = fuin_secret_tree:take(Tree1, 0, application, 5),
+    ?assertEqual({error, used}, fuin_secret_tree:take(Tree2, 0, application, 0)),
+    ?assertEqual({error, used}, fuin_secret_tree:take(Tree2, 0, application, 3)),
+    ?assertEqual({error, used}, fuin_secret_tree:take(Tree2, 0, application, 5)),
+    {ok, _, _, Tree3} = fuin_secret_tree:take(Tree2, 0, application, 1),
+    ?assertEqual({error, used}, fuin_secret_tree:take(Tree3, 0, application, 1)),
+    {ok, _, _, Tree4} = fuin_secret_tree:take(Tree3, 0, application, 2),
+    {ok, _, _, Tree5} = fuin_secret_tree:take(Tree4, 0, application, 4),
+    ?assertEqual({error, used}, fuin_secret_tree:take(Tree5, 0, application, 4)),
+    {ok, _, _, Tree6} = fuin_secret_tree:take(Tree2, 0, application, 9),
+    ?assertEqual({error, used}, fuin_secret_tree:take(Tree6, 0, application, 2)),
+    ?assertEqual({error, used}, fuin_secret_tree:take(Tree6, 0, application, 4)),
+    ?assertEqual({error, used}, fuin_secret_tree:take(Tree6, 0, application, 5)),
+    ?assertMatch({ok, _, _, _}, fuin_secret_tree:take(Tree6, 0, application, 6)),
+    ?assertMatch({ok, _, _, _}, fuin_secret_tree:take(Tree6, 0, application, 8)).
 
 default_window_test() ->
     {ok, Suite} = fuin_suite:find(1),
     Tree = fuin_secret_tree:new(Suite, 2, binary:copy(<<1>>, 32)),
     ?assertMatch({ok, _, _, _}, fuin_secret_tree:take(Tree, 1, application, 1000)),
-    ?assertEqual({error, too_far}, fuin_secret_tree:take(Tree, 1, application, 1001)).
+    ?assertEqual({error, too_far}, fuin_secret_tree:take(Tree, 1, application, 1001)),
+    ?assertEqual({error, too_far}, fuin_secret_tree:take(Tree, 1, application, 16#100000000)).
+
+%% What was handed out, and what it was derived from, is gone from the tree.
+deleted_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    Encryption = binary:copy(<<16#AB>>, 32),
+    Tree = fuin_secret_tree:new(Suite, 4, Encryption, 10),
+    {ok, Key0, Nonce0, Tree1} = fuin_secret_tree:take(Tree, 1, application, 0),
+    {ok, Key3, Nonce3, Tree2} = fuin_secret_tree:take(Tree1, 1, application, 3),
+    {ok, Key1, Nonce1, Tree3} = fuin_secret_tree:take(Tree2, 1, application, 1),
+    {ok, 4, Key4, Nonce4, Tree4} = fuin_secret_tree:next(Tree3, 1, application),
+    ?assertEqual(
+        nomatch,
+        binary:match(term_to_binary(Tree4), [
+            Encryption, Key0, Nonce0, Key1, Nonce1, Key3, Nonce3, Key4, Nonce4
+        ])
+    ),
+    {ok, Key2, _, _} = fuin_secret_tree:take(Tree4, 1, application, 2),
+    ?assertNotEqual(nomatch, binary:match(term_to_binary(Tree4), Key2)),
+    {ok, 0, _, _, Single} = fuin_secret_tree:next(
+        fuin_secret_tree:new(Suite, 1, Encryption), 0, handshake
+    ),
+    ?assertEqual(nomatch, binary:match(term_to_binary(Single), Encryption)).
+
+bare_test_() ->
+    {ok, Suite} = fuin_suite:find(1),
+    Secret = binary:copy(<<16#AB>>, 32),
+    Tree = fuin_secret_tree:new(Suite, 4, Secret),
+    {ok, _, _, Open} = fuin_secret_tree:take(Tree, 1, application, 0),
+    [
+        ?_assertEqual(badarg, fuin_vectors:bare(fuin_secret_tree, Function, Args))
+     || {Function, Args} <- [
+            {new, [Suite, 4, Secret, infinity]},
+            {new, [Suite, 4, Secret, -1]},
+            {new, [Suite, 4, Secret, 65536]},
+            {new, [Suite, 4, Secret, 1.0]},
+            {new, [Suite, 3, Secret, 10]},
+            {new, [Suite, 0, Secret, 10]},
+            {new, [Suite, 4, not_a_secret, 10]},
+            {take, [Tree, 1, bogus, 0]},
+            {take, [Open, 1, bogus, 0]},
+            {take, [Open, 5, bogus, 0]},
+            {take, [Open, 1, application, next]},
+            {take, [Open, 1, application, 1.0]},
+            {take, [Open, 1, application, 1.5]},
+            {take, [maps:remove(window, Open), 1, application, 1]},
+            {take, [maps:remove(ratchets, Open), 1, application, 1]},
+            {take, [maps:remove(suite, Open), 1, application, 1]},
+            {take, [maps:remove(nodes, Open), 2, application, 0]},
+            {take, [Secret, 1, application, 0]},
+            {next, [Tree, 1, bogus]},
+            {next, [Open, 1, bogus]},
+            {next, [maps:remove(suite, Open), 1, application]},
+            {next, [maps:remove(leaves, Open), 1, application]},
+            {next, [Secret, 1, application]}
+        ]
+    ].
+
+max_window_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    Tree = fuin_secret_tree:new(Suite, 1, binary:copy(<<1>>, 32), 65535),
+    ?assertMatch({ok, _, _, _}, fuin_secret_tree:take(Tree, 0, handshake, 1)).
 
 order_test() ->
     Tree = tree(8, 100),

@@ -18,11 +18,16 @@ through `fuin_suite:mac/3`.
     exporter/5,
     external_key_pair/2,
     confirmation_tag/3,
+    check_confirmation_tag/4,
     sender_data/3
 ]).
 
 -export_type([epoch/0]).
 
+-doc """
+The secrets of one epoch. `encryption` goes to `fuin_secret_tree:new/3` and is
+not kept after that. `init` is kept for the next epoch only.
+""".
 -type epoch() :: #{
     init := binary(),
     sender_data := binary(),
@@ -35,6 +40,10 @@ through `fuin_suite:mac/3`.
     authentication := binary()
 }.
 
+-doc """
+`Init` is the init secret of the epoch that ends. `GroupContext` is the encoded
+context of the epoch that begins.
+""".
 -spec joiner(fuin_suite:t(), binary(), binary(), binary()) -> binary().
 joiner(Suite, Init, Commit, GroupContext) ->
     Extracted = fuin_suite:mac(Suite, Init, Commit),
@@ -44,6 +53,7 @@ joiner(Suite, Init, Commit, GroupContext) ->
 welcome(Suite, Joiner, Psk) ->
     fuin_crypto:derive_secret(Suite, member(Suite, Joiner, Psk), ~"welcome").
 
+-doc "`GroupContext` is the encoded context of the epoch that begins.".
 -spec epoch(fuin_suite:t(), binary(), binary(), binary()) -> epoch().
 epoch(Suite, Joiner, Psk, GroupContext) ->
     Member = member(Suite, Joiner, Psk),
@@ -72,10 +82,14 @@ No PSKs gives the all-zero secret.
 """.
 -spec psk_secret(fuin_suite:t(), [{Id :: binary(), Psk :: binary()}]) -> binary().
 psk_secret(Suite, Psks) ->
-    Count = length(Psks),
-    true = Count < 16#10000,
+    Count = count(Psks, 0),
     Zero = binary:copy(<<0>>, fuin_suite:nh(Suite)),
     chain(Suite, lists:enumerate(0, Psks), Count, Zero, Zero).
+
+%% Not length/1: it fails with the list, and so the PSKs, in the stack trace.
+count([], Count) when Count < 16#10000 -> Count;
+count([_ | Rest], Count) -> count(Rest, Count + 1);
+count(_, _) -> error(badarg).
 
 chain(_, [], _, _, Secret) ->
     Secret;
@@ -99,9 +113,15 @@ exporter(Suite, Exporter, Label, Context, Length) ->
 external_key_pair(Suite, External) ->
     fuin_hpke:derive_key_pair(Suite, External).
 
+-doc "The tag to send. A tag that was received goes to `check_confirmation_tag/4`.".
 -spec confirmation_tag(fuin_suite:t(), binary(), binary()) -> binary().
 confirmation_tag(Suite, ConfirmationKey, ConfirmedTranscriptHash) ->
     fuin_suite:mac(Suite, ConfirmationKey, ConfirmedTranscriptHash).
+
+-doc "Compares in constant time.".
+-spec check_confirmation_tag(fuin_suite:t(), binary(), binary(), binary()) -> boolean().
+check_confirmation_tag(Suite, ConfirmationKey, ConfirmedTranscriptHash, Tag) ->
+    fuin_suite:check_mac(Suite, ConfirmationKey, ConfirmedTranscriptHash, Tag).
 
 -doc """
 The key and nonce that protect the sender data of a PrivateMessage, section
