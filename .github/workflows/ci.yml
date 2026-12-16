@@ -30,7 +30,10 @@ jobs:
       version-file: '.tool-versions'
       otp-matrix: '["28", "29"]'
       pre-test-command: 'scripts/vectors.sh'
-      enable-ex-doc: false
+      enable-ex-doc: true
+      enable-mutate: true
+      mutate-diff: true
+      mutate-min-score: '80'
       enable-audit: false
       enable-coverage: true
       enable-elp-lint: true
