@@ -28,6 +28,7 @@ proposals decides how large a group may get.
     hash/2,
     hash/3,
     add/2,
+    add/3,
     update/3,
     remove/2,
     key/2,
@@ -228,8 +229,18 @@ none, section 12.1.1. The parents above it list it as unmerged: they hold keys
 it was never sent.
 """.
 -spec add(t(), fuin_wire:leaf_node()) -> {Leaf :: fuin_wire:u32(), t()}.
-add(#{leaves := Leaves, nodes := Nodes}, Node) ->
-    {Leaf, Grown} = free(Leaves, Nodes),
+add(Tree, Node) ->
+    add(Tree, Node, 0).
+
+-doc """
+`add/2` for whoever adds several members in a row and knows that no leaf
+before `From` is blank: the leaf the last one got, plus one. The search for a
+blank leaf starts there.
+""".
+-spec add(t(), fuin_wire:leaf_node(), From :: fuin_wire:u32()) ->
+    {Leaf :: fuin_wire:u32(), t()}.
+add(#{leaves := Leaves, nodes := Nodes}, Node, From) when From =< Leaves ->
+    {Leaf, Grown} = free(From, Leaves, Nodes),
     Above = fuin_tree_math:direct_path(2 * Leaf, Grown),
     {Leaf, #{
         leaves => Grown, nodes => unmerge(Above, Leaf, Nodes#{2 * Leaf => copied({leaf, Node})})
@@ -252,10 +263,7 @@ insert(Leaf, [Next | Rest]) when Next < Leaf -> [Next | insert(Leaf, Rest)];
 insert(Leaf, [Leaf | _] = Listed) -> Listed;
 insert(Leaf, Listed) -> [Leaf | Listed].
 
--spec free(pos_integer(), nodes()) -> {fuin_wire:u32(), pos_integer()}.
-free(Leaves, Nodes) ->
-    free(0, Leaves, Nodes).
-
+-spec free(fuin_wire:u32(), pos_integer(), nodes()) -> {fuin_wire:u32(), pos_integer()}.
 free(Leaves, Leaves, _) -> {Leaves, 2 * Leaves};
 free(Leaf, Leaves, Nodes) when is_map_key(2 * Leaf, Nodes) -> free(Leaf + 1, Leaves, Nodes);
 free(Leaf, Leaves, _) -> {Leaf, Leaves}.

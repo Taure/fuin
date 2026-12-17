@@ -812,3 +812,20 @@ late_test() ->
     ?assertMatch({parent, #{unmerged_leaves := [7]}}, lists:nth(12, fuin_tree:to_nodes(Late))),
     ?assertMatch({parent, #{unmerged_leaves := [7]}}, lists:nth(8, fuin_tree:to_nodes(Late))),
     ?assertEqual(ok, fuin_tree:validate(Suite, Late, ~"group")).
+
+%% Adding from a leaf on gives what adding from the start gives, as long as
+%% nothing before it is blank.
+from_test() ->
+    A = leaf(~"a"),
+    Tree = built([{leaf, A}, undefined, {leaf, A}, undefined, undefined, undefined, {leaf, A}]),
+    New = leaf(~"n"),
+    ?assertEqual(fuin_tree:add(Tree, New), fuin_tree:add(Tree, New, 0)),
+    ?assertEqual(fuin_tree:add(Tree, New), fuin_tree:add(Tree, New, 2)),
+    ?assertMatch({2, _}, fuin_tree:add(Tree, New)),
+    {2, Three} = fuin_tree:add(Tree, New),
+    ?assertMatch({4, _}, fuin_tree:add(Three, New, 3)),
+    ?assertMatch({4, _}, fuin_tree:add(Three, New, 4)),
+    ?assertError(function_clause, fuin_tree:add(Three, New, 5)),
+    Full = built([{leaf, A}, undefined, {leaf, A}]),
+    ?assertEqual(fuin_tree:add(Full, New), fuin_tree:add(Full, New, 2)),
+    ?assertMatch({2, _}, fuin_tree:add(Full, New, 1)).
