@@ -112,10 +112,9 @@ and a nonce twice.
   how many proposals an epoch may hold, and how many epochs, the current one
   among them, a resumption PSK may come from.
 
-The members of a group should hold to the same limits. A resumption PSK is
-one that every member must hold, and a member who joined after its epoch does
-not. A commit that one of
-them refuses as too large, the others move on with.
+Each limit is a positive integer. The members of a group should hold to the
+same limits: a commit that one of them refuses as too large, the others move
+on with.
 """.
 -type create_options() :: #{
     extensions => [fuin_wire:extension()],
@@ -182,7 +181,9 @@ them refuses as too large, the others move on with.
 -doc """
 A proposal to make. `update` gives this member a new leaf key and can only be
 proposed, not put in one's own commit. `{psk, Id}` is an external PSK,
-`{resumption, Epoch}` the resumption PSK of an epoch of this group.
+`{resumption, Epoch}` the resumption PSK of an epoch of this group: one of
+the epochs this member keeps, and none from before the newest member was
+added, who does not hold it.
 """.
 -type proposal() ::
     {add, fuin_wire:key_package()}
@@ -426,11 +427,13 @@ shared(Suite, Tree, Keys, Me, Signer, PathSecret) ->
 
 -spec limits(create_options() | join_options()) -> limits().
 limits(Opts) ->
-    #{
-        leaves => maps:get(max_leaves, Opts, ?MAX_LEAVES),
-        proposals => maps:get(max_proposals, Opts, ?MAX_PROPOSALS),
-        epochs => maps:get(kept_epochs, Opts, ?KEPT_EPOCHS)
-    }.
+    Leaves = maps:get(max_leaves, Opts, ?MAX_LEAVES),
+    Proposals = maps:get(max_proposals, Opts, ?MAX_PROPOSALS),
+    Epochs = maps:get(kept_epochs, Opts, ?KEPT_EPOCHS),
+    true = is_integer(Leaves) andalso Leaves > 0,
+    true = is_integer(Proposals) andalso Proposals > 0,
+    true = is_integer(Epochs) andalso Epochs > 0,
+    #{leaves => Leaves, proposals => Proposals, epochs => Epochs}.
 
 %% The state of an epoch that begins. The encryption secret goes into the
 %% secret tree and nowhere else, and what the epoch has no more use for is not
@@ -486,6 +489,12 @@ started(Suite, Context, Tree, Me, SignatureKey, Keys, Secrets, Tag, Earlier, Lim
 -spec recent([{fuin_wire:u64(), binary()}], non_neg_integer()) -> [{fuin_wire:u64(), binary()}].
 recent([Epoch | Earlier], Count) when Count > 0 -> [Epoch | recent(Earlier, Count - 1)];
 recent(_, _) -> [].
+
+%% The resumption secrets of earlier epochs that every member of the next
+%% epoch holds: none, when the commit adds a member, who was not there.
+-spec common([{fuin_wire:u64(), binary()}], [term()]) -> [{fuin_wire:u64(), binary()}].
+common(Resumption, []) -> Resumption;
+common(_, [_ | _]) -> [].
 
 -doc """
 Takes a message of the group: a PublicMessage or a PrivateMessage.
@@ -599,7 +608,7 @@ advanced(Group, Sender, Signed, #{proposals := Proposals, path := Path}, Opts) -
         false ?= lists:member(Me, Removed),
         {ok, Psks} ?= psks(Group, Ids, maps:get(psks, Opts, #{})),
         {ok, Next} ?= received(Group, Change, Sender, Path),
-        {ok, Group1} ?= entered(Group, Signed, Next, Psks),
+        {ok, Group1} ?= entered(Group, Signed, Change, Next, Psks),
         {ok, {commit, Sender}, Group1}
     else
         true -> {ok, {removed, Sender}, Group};
@@ -872,7 +881,7 @@ schedule(Group, Signed, #{context := Provisional, commit_secret := CommitSecret}
     Joiner = fuin_key_schedule:joiner(Suite, Init, CommitSecret, Encoded),
     {Context, Joiner, PskSecret, fuin_key_schedule:epoch(Suite, Joiner, PskSecret, Encoded)}.
 
-entered(Group, Signed, #{tree := Tree, keys := Keys} = Next, Psks) ->
+entered(Group, Signed, #{added := Added}, #{tree := Tree, keys := Keys} = Next, Psks) ->
     #{
         suite := Suite,
         me := Me,
@@ -891,7 +900,16 @@ entered(Group, Signed, #{tree := Tree, keys := Keys} = Next, Psks) ->
         true ->
             {ok,
                 started(
-                    Suite, Context, Tree, Me, SignatureKey, Keys, Secrets, Tag, Resumption, Limits
+                    Suite,
+                    Context,
+                    Tree,
+                    Me,
+                    SignatureKey,
+                    Keys,
+                    Secrets,
+                    Tag,
+                    common(Resumption, Added),
+                    Limits
                 )};
         false ->
             {error, confirmation_tag}
@@ -943,6 +961,11 @@ sendable(Group, Proposal, Now) ->
                 case rules(New, Now) of
                     {ok, _} -> ok;
                     {error, extensions} -> {error, extensions}
+                end;
+            {psk, {resumption, _, _, _, _} = Id} ->
+                case psks(Group, [Id], #{}) of
+                    {ok, _} -> ok;
+                    {error, psk} -> {error, psk}
                 end;
             _ ->
                 ok
@@ -1306,7 +1329,16 @@ committed(Group, Change, Psks, Proposals, Pathed, Dropped, Opts) ->
     Tag = fuin_key_schedule:confirmation_tag(Suite, Key, Confirmed),
     {Message, Group1} = wrapped(Group, Unconfirmed#{auth := Auth#{confirmation_tag := Tag}}, Opts),
     Staged = started(
-        Suite, Context, Tree, Me, SignatureKey, Keys, Secrets, Tag, Resumption, Limits
+        Suite,
+        Context,
+        Tree,
+        Me,
+        SignatureKey,
+        Keys,
+        Secrets,
+        Tag,
+        common(Resumption, Added),
+        Limits
     ),
     Welcome = welcome(Staged, Joiner, PskSecret, Psks, Added, maps:get(path_secrets, Next), Opts),
     {ok, #{commit => Message, welcome => Welcome, dropped => Dropped}, Group1#{staged := Staged}}.

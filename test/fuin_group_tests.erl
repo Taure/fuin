@@ -346,10 +346,17 @@ psk_test() ->
         {error, psk},
         fuin_group:commit(maps:get(~"a", Three), #{proposals => [{resumption, 99}]})
     ),
+    ?assertEqual(
+        {error, psk},
+        fuin_group:commit(maps:get(~"a", Three), #{proposals => [{resumption, 3}]})
+    ),
+    ?assertEqual(
+        {error, psk}, fuin_group:propose(maps:get(~"b", Three), {resumption, 3}, #{})
+    ),
     ?assertMatch(
         {ok, _, _},
         fuin_group:commit(maps:get(~"a", Three), Known#{
-            proposals => [{resumption, 3}, {resumption, 3}, {psk, ~"id"}, {psk, ~"id"}]
+            proposals => [{resumption, 4}, {resumption, 4}, {psk, ~"id"}, {psk, ~"id"}]
         })
     ),
     {KeyPackage, Private} = member(Suite, ~"d"),
@@ -359,7 +366,7 @@ psk_test() ->
     ?assertEqual({error, psk}, fuin_group:join(Welcome, KeyPackage, Private, #{})),
     ?assertMatch({ok, _}, fuin_group:join(Welcome, KeyPackage, Private, Known)),
     {ok, #{welcome := {welcome, Past}}, _} = fuin_group:commit(maps:get(~"a", Three), #{
-        proposals => [{add, KeyPackage}, {resumption, 3}]
+        proposals => [{add, KeyPackage}, {resumption, 4}]
     }),
     ?assertEqual({error, psk}, fuin_group:join(Past, KeyPackage, Private, Known)).
 
@@ -1153,6 +1160,13 @@ option_test_() ->
      || {Function, Args} <- [
             {create, [Suite, ~"group", KeyPackage, Private, #{psks => #{}}]},
             {create, [Suite, ~"group", KeyPackage, Private, #{tree => []}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{max_leaves => infinity}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{max_leaves => 0}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{max_proposals => infinity}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{max_proposals => 0}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{kept_epochs => infinity}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{kept_epochs => 0}]},
+            {join, [Welcome, KeyPackage, Private, #{max_leaves => 1.5}]},
             {join, [Welcome, KeyPackage, Private, #{now => 1}]},
             {join, [Welcome, KeyPackage, Private, #{extensions => []}]},
             {handle, [A, Message, #{wire => public_message}]},
@@ -1599,6 +1613,28 @@ told(Groups, {Who, Proposal}) ->
     }),
     {Ref, Others} = told(maps:remove(Who, Groups), {forged, wire(Message)}),
     {Ref, Others#{Who => Mine}}.
+
+%% A resumption PSK comes from no epoch before the newest member joined, who
+%% does not hold it. One that waits all the same is left out, and a commit
+%% that names it is refused.
+late_test() ->
+    {Suite, Alone} = created(1, #{}),
+    Two = #{~"b" := Before} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    Three = #{~"a" := A, ~"b" := B} = joined(Suite, Two, ~"b", [~"c"], #{}),
+    Nonce = crypto:strong_rand_bytes(fuin_suite:nh(Suite)),
+    Early = {psk, {resumption, application, ~"group", 1, Nonce}},
+    ?assertMatch({ok, _, _}, fuin_group:commit(Before, #{proposals => [{resumption, 1}]})),
+    ?assertEqual(
+        {error, psk},
+        fuin_group:handle(
+            A, forged(B, {commit, #{proposals => [{proposal, Early}], path => undefined}}), #{}
+        )
+    ),
+    sifted(
+        Three,
+        [{{forged, forged(B, {proposal, Early})}, go}, {{~"c", {resumption, 2}}, stay}],
+        #{}
+    ).
 
 %% A member drops the private key of a node that a Remove blanks and the path
 %% of the commit does not fill again.

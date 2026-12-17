@@ -26,7 +26,12 @@ member does not follow is one that member will break.
 
 1. **In scope, added.** GroupContextExtensions proposals. Resumption PSKs with
    usage `application`, for the epochs of this group that the member was in
-   and still keeps. How many it keeps is a limit the caller sets.
+   and still keeps. How many it keeps is a limit the caller sets. A commit
+   that adds a member ends the use of every earlier epoch: the new member was
+   not there, does not hold the secret, and would be left behind by a commit
+   that names it. So every member drops the earlier secrets at that point,
+   and a commit that names one is refused by all of them and not only by the
+   newest.
 2. **Extensions.** The group context may hold the two extensions RFC 9420
    defines for it. `required_capabilities` is parsed and enforced on every
    leaf. `external_senders` may be there and has no effect: see 3. Any other
@@ -46,7 +51,8 @@ member does not follow is one that member will break.
 5. **Limits are part of the state.** The size of the tree, the number of
    proposals an epoch holds and a commit names, and the number of epochs kept
    are set when a group is created or joined, with defaults of 65536, 1024
-   and 4. A commit or a Welcome that goes past one is refused.
+   and 4. A commit or a Welcome that goes past one is refused. A limit that
+   is not a positive integer is `badarg`.
 6. **A commit made here is staged.** `commit/2` returns the group still in its
    epoch, with the next epoch beside it. `merge/1` moves on once the delivery
    service has taken the commit. A commit from someone else that arrives first
@@ -61,6 +67,8 @@ member does not follow is one that member will break.
    proposal would keep every member from committing, and the epoch would
    never end. Any member can fill the list with such proposals, so choosing
    among them walks the tree a fixed number of times and not once for each.
+   A Remove that is taken is the exception: it costs a walk of the tree, here
+   and for every member who receives the commit.
    A commit that is received is held to the rules in full. A proposal is
    checked before it is sent as well, as far as it can be on its own.
 8. **One deviation from the letter of the vectors.** The generator of the
