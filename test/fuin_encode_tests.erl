@@ -541,3 +541,73 @@ private_content_test_() ->
                 [~"SECRET", Auth, 0]
             ]
         ].
+
+tree_leaf(Source) ->
+    #{
+        encryption_key => ~"enc",
+        signature_key => ~"sig",
+        credential => {basic, ~"id"},
+        capabilities => #{
+            versions => [1],
+            cipher_suites => [2],
+            extensions => [3],
+            proposals => [4],
+            credentials => [1]
+        },
+        source => Source,
+        extensions => [{5, ~"e"}],
+        signature => ~"signed"
+    }.
+
+leaf_node_tbs_test_() ->
+    Head = <<3, "enc", 3, "sig", 1:16, 2, "id", 2, 1:16, 2, 2:16, 2, 3:16, 2, 4:16, 2, 1:16>>,
+    Tail = <<4, 5:16, 1, "e">>,
+    [
+        ?_assertEqual(
+            <<Head/binary, 2, Tail/binary, 5, "group", 7:32>>,
+            fuin_encode:leaf_node_tbs(tree_leaf(update), {~"group", 7})
+        ),
+        ?_assertEqual(
+            <<Head/binary, 3, 2, "ph", Tail/binary, 5, "group", 7:32>>,
+            fuin_encode:leaf_node_tbs(tree_leaf({commit, ~"ph"}), {~"group", 7})
+        ),
+        ?_assertEqual(
+            <<Head/binary, 1, 8:64, 9:64, Tail/binary>>,
+            fuin_encode:leaf_node_tbs(tree_leaf({key_package, 8, 9}), {~"group", 7})
+        ),
+        ?_assertEqual(
+            <<Head/binary, 1, 8:64, 9:64, Tail/binary>>,
+            fuin_encode:leaf_node_tbs(tree_leaf({key_package, 8, 9}), none)
+        ),
+        ?_assertEqual(
+            <<Head/binary, 2, Tail/binary, 6, "signed">>, fuin_encode:leaf_node(tree_leaf(update))
+        ),
+        ?_assertError(function_clause, fuin_encode:leaf_node_tbs(tree_leaf(update), none)),
+        ?_assertError(
+            function_clause, fuin_encode:leaf_node_tbs(tree_leaf(update), {~"group", 1 bsl 32})
+        )
+    ].
+
+tree_hash_input_test_() ->
+    Leaf = fuin_encode:leaf_node(tree_leaf(update)),
+    Parent = #{encryption_key => ~"key", parent_hash => ~"ph", unmerged_leaves => [1, 4]},
+    [
+        ?_assertEqual(<<1, 6:32, 0>>, fuin_encode:leaf_hash_input(6, undefined)),
+        ?_assertEqual(
+            <<1, 6:32, 1, Leaf/binary>>, fuin_encode:leaf_hash_input(6, tree_leaf(update))
+        ),
+        ?_assertError(function_clause, fuin_encode:leaf_hash_input(1 bsl 32, undefined)),
+        ?_assertError(function_clause, fuin_encode:leaf_hash_input(-1, tree_leaf(update))),
+        ?_assertEqual(
+            <<2, 0, 1, "l", 2, "rr">>, fuin_encode:node_hash_input(undefined, ~"l", ~"rr")
+        ),
+        ?_assertEqual(
+            <<2, 1, 3, "key", 2, "ph", 8, 1:32, 4:32, 1, "l", 2, "rr">>,
+            fuin_encode:node_hash_input(Parent, ~"l", ~"rr")
+        ),
+        ?_assertEqual(
+            <<3, "key", 2, "ph", 4, "hash">>,
+            fuin_encode:parent_hash_input(~"key", ~"ph", ~"hash")
+        ),
+        ?_assertEqual(<<1, "k", 0, 0>>, fuin_encode:parent_hash_input(~"k", <<>>, <<>>))
+    ].
