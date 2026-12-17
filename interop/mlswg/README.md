@@ -72,6 +72,13 @@ and mls-rs are Rust code and their own.
   in `peers/` names. The crates are fetched against a lock file and compiled
   with no network, since compiling runs their code. mls-rs keeps no lock
   file, so `peers/mls-rs.Cargo.lock` is one made here at that commit.
+  `peers/lock.sh` makes it again and shows the difference. It is made again,
+  never edited: a lock file holds the build to the versions it names, and
+  does not say whether they are the ones to want.
+- A commit is named by its hash, and GitHub serves a commit of any fork under
+  the name of the repository it was forked from. Before a hash is changed,
+  `gh api repos/OWNER/REPO/compare/HASH...main --jq .status` must say
+  `identical` or `behind`.
 - Each runs with a read-only root, no capabilities, limits on memory and
   processes, and a network that holds the containers of the run and has no
   way out.

@@ -1,4 +1,4 @@
-FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
+FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS source
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates git libssl-dev pkg-config protobuf-compiler \
@@ -7,8 +7,14 @@ WORKDIR /mls-rs
 RUN git init -q . \
     && git fetch -q --depth 1 https://github.com/awslabs/mls-rs.git fda695b426f38aadc9ab9926440c443215908f5a \
     && git checkout -q FETCH_HEAD
-# mls-rs keeps no lock file. This one was made with `cargo generate-lockfile`
-# at that commit.
+
+# mls-rs keeps no lock file. `peers/lock.sh` makes one here and shows how it
+# differs from the one that is kept, which was made on 2026-12-17. It is made
+# again, never edited.
+FROM source AS lock
+RUN cargo generate-lockfile
+
+FROM source AS build
 COPY mls-rs.Cargo.lock Cargo.lock
 RUN cargo fetch --locked
 RUN --network=none cargo build --frozen --release -p harness_client
