@@ -101,6 +101,7 @@ and a nonce twice.
     pending := [pending()],
     updates := #{binary() => binary()},
     resumption := [{fuin_wire:u64(), binary()}],
+    arrived := #{fuin_wire:u32() => fuin_wire:u64()},
     staged := undefined | t(),
     limits := limits()
 }.
@@ -112,9 +113,9 @@ and a nonce twice.
   how many proposals an epoch may hold, and how many epochs, the current one
   among them, a resumption PSK may come from.
 
-Each limit is a positive integer. The members of a group should hold to the
-same limits: a commit that one of them refuses as too large, the others move
-on with.
+Each limit is a positive integer, and `max_leaves` is at most 2^32. The
+members of a group should hold to the same limits: a commit that one of them
+refuses as too large, the others move on with.
 """.
 -type create_options() :: #{
     extensions => [fuin_wire:extension()],
@@ -182,8 +183,9 @@ on with.
 A proposal to make. `update` gives this member a new leaf key and can only be
 proposed, not put in one's own commit. `{psk, Id}` is an external PSK,
 `{resumption, Epoch}` the resumption PSK of an epoch of this group: one of
-the epochs this member keeps, and none from before the newest member was
-added, who does not hold it.
+the epochs this member keeps, and none from before the newest of the members
+came in, who does not hold it. A commit made here does not name one when it
+adds a member.
 """.
 -type proposal() ::
     {add, fuin_wire:key_package()}
@@ -430,7 +432,7 @@ limits(Opts) ->
     Leaves = maps:get(max_leaves, Opts, ?MAX_LEAVES),
     Proposals = maps:get(max_proposals, Opts, ?MAX_PROPOSALS),
     Epochs = maps:get(kept_epochs, Opts, ?KEPT_EPOCHS),
-    true = is_integer(Leaves) andalso Leaves > 0,
+    true = is_integer(Leaves) andalso Leaves > 0 andalso Leaves =< 1 bsl 32,
     true = is_integer(Proposals) andalso Proposals > 0,
     true = is_integer(Epochs) andalso Epochs > 0,
     #{leaves => Leaves, proposals => Proposals, epochs => Epochs}.
@@ -482,6 +484,7 @@ started(Suite, Context, Tree, Me, SignatureKey, Keys, Secrets, Tag, Earlier, Lim
         pending => [],
         updates => #{},
         resumption => recent([{Epoch, Resumption} | Earlier], Kept),
+        arrived => #{},
         staged => undefined,
         limits => Limits
     }.
@@ -490,11 +493,24 @@ started(Suite, Context, Tree, Me, SignatureKey, Keys, Secrets, Tag, Earlier, Lim
 recent([Epoch | Earlier], Count) when Count > 0 -> [Epoch | recent(Earlier, Count - 1)];
 recent(_, _) -> [].
 
-%% The resumption secrets of earlier epochs that every member of the next
-%% epoch holds: none, when the commit adds a member, who was not there.
--spec common([{fuin_wire:u64(), binary()}], [term()]) -> [{fuin_wire:u64(), binary()}].
-common(Resumption, []) -> Resumption;
-common(_, [_ | _]) -> [].
+%% The epoch each member came in, for those who came while this member was
+%% there, once a commit has taken some out and put some in.
+-spec arrived(
+    t(), #{removed := [fuin_wire:u32()], added := [{fuin_wire:u32(), term()}], _ => _}, t()
+) ->
+    t().
+arrived(#{arrived := Arrived}, #{removed := Removed, added := Added}, Next) ->
+    #{context := #{epoch := Epoch}} = Next,
+    Stayed = #{Leaf => Came || Leaf := Came <- Arrived, not lists:member(Leaf, Removed)},
+    Next#{arrived := maps:merge(Stayed, #{Leaf => Epoch || {Leaf, _} <- Added})}.
+
+%% The resumption secrets that every member holds: those of no epoch before
+%% the newest of them came in. One who came before this member did was there
+%% for all that this member keeps.
+-spec usable(t()) -> [{fuin_wire:u64(), binary()}].
+usable(#{resumption := Resumption, arrived := Arrived}) ->
+    Newest = lists:max([0 | maps:values(Arrived)]),
+    [Kept || {Epoch, _} = Kept <- Resumption, Epoch >= Newest].
 
 -doc """
 Takes a message of the group: a PublicMessage or a PrivateMessage.
@@ -809,8 +825,8 @@ held({_, Psk}) when is_binary(Psk) -> {ok, Psk};
 held(_) -> {error, psk}.
 
 psks(Group, Ids, External) ->
-    #{suite := Suite, context := #{group_id := GroupId}, resumption := Resumption} = Group,
-    looked_up(Suite, {GroupId, Resumption}, Ids, External).
+    #{suite := Suite, context := #{group_id := GroupId}} = Group,
+    looked_up(Suite, {GroupId, usable(Group)}, Ids, External).
 
 %% The tree, the keys and the commit secret a commit leaves a member who
 %% receives it, before the transcript and the key schedule move on.
@@ -881,7 +897,7 @@ schedule(Group, Signed, #{context := Provisional, commit_secret := CommitSecret}
     Joiner = fuin_key_schedule:joiner(Suite, Init, CommitSecret, Encoded),
     {Context, Joiner, PskSecret, fuin_key_schedule:epoch(Suite, Joiner, PskSecret, Encoded)}.
 
-entered(Group, Signed, #{added := Added}, #{tree := Tree, keys := Keys} = Next, Psks) ->
+entered(Group, Signed, Change, #{tree := Tree, keys := Keys} = Next, Psks) ->
     #{
         suite := Suite,
         me := Me,
@@ -899,17 +915,21 @@ entered(Group, Signed, #{added := Added}, #{tree := Tree, keys := Keys} = Next, 
     of
         true ->
             {ok,
-                started(
-                    Suite,
-                    Context,
-                    Tree,
-                    Me,
-                    SignatureKey,
-                    Keys,
-                    Secrets,
-                    Tag,
-                    common(Resumption, Added),
-                    Limits
+                arrived(
+                    Group,
+                    Change,
+                    started(
+                        Suite,
+                        Context,
+                        Tree,
+                        Me,
+                        SignatureKey,
+                        Keys,
+                        Secrets,
+                        Tag,
+                        Resumption,
+                        Limits
+                    )
                 )};
         false ->
             {error, confirmation_tag}
@@ -1114,10 +1134,13 @@ listed(Pending) ->
     [{Sender, Proposal} || {_, Sender, Proposal} <- Pending].
 
 %% Whether this member may commit a list of proposals, with what it leaves and
-%% the PSKs it names.
+%% the PSKs it names. A new member holds no resumption PSK, so a commit made
+%% here names none when it adds one.
 settled(#{me := Me} = Group, List, Opts) ->
     maybe
-        {ok, #{ids := Ids} = Change} ?= changed(Group, Me, List, maps:get(now, Opts, undefined)),
+        {ok, #{ids := Ids, added := Added} = Change} ?=
+            changed(Group, Me, List, maps:get(now, Opts, undefined)),
+        ok ?= check(Added =:= [] orelse [] =:= [Id || Id <- Ids, resumed(Id)], psk),
         {ok, Psks} ?= psks(Group, Ids, maps:get(psks, Opts, #{})),
         {ok, Change, Psks}
     else
@@ -1176,7 +1199,6 @@ sound(Group, Pending, Inline, Opts) ->
         context := #{group_id := GroupId, extensions := Current},
         tree := Tree,
         me := Me,
-        resumption := Resumption,
         limits := #{leaves := MaxLeaves}
     } = Group,
     Now = maps:get(now, Opts, undefined),
@@ -1189,7 +1211,7 @@ sound(Group, Pending, Inline, Opts) ->
         rules => Rules0,
         signatures => #{},
         held => #{},
-        resumption => Resumption,
+        resumption => usable(Group),
         external => maps:get(psks, Opts, #{})
     },
     Seen0 = #{Claim => [] || {Sender, Proposal} <- Inline, Claim <- claims(Sender, Proposal)},
@@ -1209,11 +1231,23 @@ sound(Group, Pending, Inline, Opts) ->
     Updates = newest([Each || {_, _, {update, _}} = Each <- Pending], []),
     {Updated, Seen2} = picked(Facts, Updates, Seen1),
     {Adds, Seen3} = picked(Facts, [Each || {_, _, {add, _}} = Each <- Pending], Seen2),
-    Room =
-        widest(fuin_tree:leaves(Tree1), MaxLeaves) - length(Members) -
-            length([Add || {_, {add, _}} = Add <- Inline]),
-    {Psks, _} = picked(Facts, [Each || {_, _, {psk, _}} = Each <- Pending], Seen3),
-    Removes ++ Extended ++ Updated ++ first(Adds, Room) ++ Psks.
+    Given = length([Add || {_, {add, _}} = Add <- Inline]),
+    Room = widest(fuin_tree:leaves(Tree1), MaxLeaves) - length(Members) - Given,
+    Entering =
+        case [Id || {_, {psk, Id}} <- Inline, resumed(Id)] of
+            [] -> first(Adds, Room);
+            [_ | _] -> []
+        end,
+    Grown = Given > 0 orelse Entering =/= [],
+    {Psks, _} = picked(
+        Facts,
+        [Each || {_, _, {psk, Id}} = Each <- Pending, not (Grown andalso resumed(Id))],
+        Seen3
+    ),
+    Removes ++ Extended ++ Updated ++ Entering ++ Psks.
+
+resumed({resumption, _, _, _, _}) -> true;
+resumed({external, _, _}) -> false.
 
 %% New extensions: those the caller gave, or else the first that wait and
 %% that every member who stays can live with.
@@ -1328,17 +1362,10 @@ committed(Group, Change, Psks, Proposals, Pathed, Dropped, Opts) ->
     #{confirmation := Key} = Secrets,
     Tag = fuin_key_schedule:confirmation_tag(Suite, Key, Confirmed),
     {Message, Group1} = wrapped(Group, Unconfirmed#{auth := Auth#{confirmation_tag := Tag}}, Opts),
-    Staged = started(
-        Suite,
-        Context,
-        Tree,
-        Me,
-        SignatureKey,
-        Keys,
-        Secrets,
-        Tag,
-        common(Resumption, Added),
-        Limits
+    Staged = arrived(
+        Group,
+        Change,
+        started(Suite, Context, Tree, Me, SignatureKey, Keys, Secrets, Tag, Resumption, Limits)
     ),
     Welcome = welcome(Staged, Joiner, PskSecret, Psks, Added, maps:get(path_secrets, Next), Opts),
     {ok, #{commit => Message, welcome => Welcome, dropped => Dropped}, Group1#{staged := Staged}}.

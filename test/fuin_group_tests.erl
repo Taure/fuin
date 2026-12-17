@@ -365,10 +365,12 @@ psk_test() ->
     }),
     ?assertEqual({error, psk}, fuin_group:join(Welcome, KeyPackage, Private, #{})),
     ?assertMatch({ok, _}, fuin_group:join(Welcome, KeyPackage, Private, Known)),
-    {ok, #{welcome := {welcome, Past}}, _} = fuin_group:commit(maps:get(~"a", Three), #{
-        proposals => [{add, KeyPackage}, {resumption, 4}]
-    }),
-    ?assertEqual({error, psk}, fuin_group:join(Past, KeyPackage, Private, Known)).
+    ?assertEqual(
+        {error, psk},
+        fuin_group:commit(maps:get(~"a", Three), #{
+            proposals => [{add, KeyPackage}, {resumption, 4}]
+        })
+    ).
 
 %% Only as many epochs back as the group keeps.
 %% Every private key a member holds is the key of the node it is held for.
@@ -1162,6 +1164,7 @@ option_test_() ->
             {create, [Suite, ~"group", KeyPackage, Private, #{tree => []}]},
             {create, [Suite, ~"group", KeyPackage, Private, #{max_leaves => infinity}]},
             {create, [Suite, ~"group", KeyPackage, Private, #{max_leaves => 0}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{max_leaves => 1 bsl 32 + 1}]},
             {create, [Suite, ~"group", KeyPackage, Private, #{max_proposals => infinity}]},
             {create, [Suite, ~"group", KeyPackage, Private, #{max_proposals => 0}]},
             {create, [Suite, ~"group", KeyPackage, Private, #{kept_epochs => infinity}]},
@@ -1232,7 +1235,7 @@ offered(_, Groups, Offered, Fresh, 0) ->
 offered(Suite, Groups, Offered, Fresh, Left) ->
     Names = maps:keys(Groups),
     {Proposal, Offered1, Fresh1} =
-        case rand:uniform(4) of
+        case rand:uniform(5) of
             1 ->
                 {update, Offered, Fresh};
             2 ->
@@ -1241,6 +1244,8 @@ offered(Suite, Groups, Offered, Fresh, Left) ->
                 Name = <<"n", (integer_to_binary(Fresh))/binary>>,
                 {KeyPackage, Private} = member(Suite, Name),
                 {{add, KeyPackage}, Offered#{Name => {KeyPackage, Private}}, Fresh + 1};
+            4 ->
+                {{resumption, fuin_group:epoch(maps:get(pick(Names), Groups))}, Offered, Fresh};
             _ ->
                 {{psk, ~"id"}, Offered, Fresh}
         end,
@@ -1634,7 +1639,36 @@ late_test() ->
         Three,
         [{{forged, forged(B, {proposal, Early})}, go}, {{~"c", {resumption, 2}}, stay}],
         #{}
-    ).
+    ),
+    {Left, undefined} = committed(maps:remove(~"c", Three), ~"a", #{proposals => [{remove, 2}]}),
+    {Back, undefined} = committed(Left, ~"b", #{proposals => [{resumption, 1}]}),
+    ?assertEqual(4, fuin_group:epoch(maps:get(~"a", Back))).
+
+%% A new member holds no resumption PSK, so a commit made here does not both
+%% add a member and name one: the new member wins, unless the one who commits
+%% names the PSK itself.
+grown_test_() ->
+    {Suite, Alone} = created(1, #{}),
+    Three = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    {Fourth, _} = member(Suite, ~"d"),
+    {Fifth, _} = member(Suite, ~"e"),
+    Known = #{psks => #{~"id" => ~"a pre-shared key"}},
+    [
+        {Title, ?_test(sifted(Three, Marked, Opts))}
+     || {Title, Marked, Opts} <- [
+            {"a member who waits", [{{~"b", {resumption, 1}}, go}, {{~"c", {add, Fourth}}, stay}],
+                #{}},
+            {"a member the one who commits adds",
+                [{{~"b", {resumption, 1}}, go}, {{~"c", {psk, ~"id"}}, stay}], Known#{
+                    proposals => [{add, Fourth}]
+                }},
+            {"a PSK the one who commits names",
+                [{{~"b", {add, Fourth}}, go}, {{~"c", {add, Fifth}}, go}, {{~"c", update}, stay}],
+                #{proposals => [{resumption, 1}]}},
+            {"no new member", [{{~"b", {resumption, 1}}, stay}, {{~"c", {psk, ~"id"}}, stay}],
+                Known}
+        ]
+    ].
 
 %% A member drops the private key of a node that a Remove blanks and the path
 %% of the commit does not fill again.

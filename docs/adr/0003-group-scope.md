@@ -26,12 +26,14 @@ member does not follow is one that member will break.
 
 1. **In scope, added.** GroupContextExtensions proposals. Resumption PSKs with
    usage `application`, for the epochs of this group that the member was in
-   and still keeps. How many it keeps is a limit the caller sets. A commit
-   that adds a member ends the use of every earlier epoch: the new member was
-   not there, does not hold the secret, and would be left behind by a commit
-   that names it. So every member drops the earlier secrets at that point,
-   and a commit that names one is refused by all of them and not only by the
-   newest.
+   and still keeps. How many it keeps is a limit the caller sets. The epoch
+   is none from before the newest of the current members came in: that member
+   does not hold the secret and would be left behind by a commit that names
+   it. Every member refuses such a commit, and not only the one who cannot
+   follow it, so the group stays in one piece. For the same reason a commit
+   made here does not both add a member and name a resumption PSK: the Add
+   is taken and the PSK is left out. One that is received is taken, since the
+   members can follow it.
 2. **Extensions.** The group context may hold the two extensions RFC 9420
    defines for it. `required_capabilities` is parsed and enforced on every
    leaf. `external_senders` may be there and has no effect: see 3. Any other
@@ -52,7 +54,7 @@ member does not follow is one that member will break.
    proposals an epoch holds and a commit names, and the number of epochs kept
    are set when a group is created or joined, with defaults of 65536, 1024
    and 4. A commit or a Welcome that goes past one is refused. A limit that
-   is not a positive integer is `badarg`.
+   is not a positive integer, or more than 2^32 leaves, is `badarg`.
 6. **A commit made here is staged.** `commit/2` returns the group still in its
    epoch, with the next epoch beside it. `merge/1` moves on once the delivery
    service has taken the commit. A commit from someone else that arrives first
