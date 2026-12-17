@@ -741,15 +741,15 @@ room_test_() ->
     Holed = built([
         A, parent(~"p", []), B, parent(~"r", []), undefined, undefined, {leaf, leaf(~"d")}
     ]),
-    {Leaf, Grown} = fuin_tree:room(Full),
+    {Leaf, Grown} = fuin_tree:seat(Full),
     [
         ?_assertEqual(2, Leaf),
         ?_assertEqual(4, fuin_tree:leaves(Grown)),
         ?_assertEqual(fuin_tree:to_nodes(Full), fuin_tree:to_nodes(Grown)),
-        ?_assertEqual({2, Holed}, fuin_tree:room(Holed)),
-        ?_assertEqual({0, fuin_tree:remove(Full, 0)}, fuin_tree:room(fuin_tree:remove(Full, 0))),
+        ?_assertEqual({2, Holed}, fuin_tree:seat(Holed)),
+        ?_assertEqual({0, fuin_tree:remove(Full, 0)}, fuin_tree:seat(fuin_tree:remove(Full, 0))),
         ?_assertEqual({1, 2}, begin
-            {Next, Tree} = fuin_tree:room(fuin_tree:new(leaf(~"a"))),
+            {Next, Tree} = fuin_tree:seat(fuin_tree:new(leaf(~"a"))),
             {Next, fuin_tree:leaves(Tree)}
         end)
     ].

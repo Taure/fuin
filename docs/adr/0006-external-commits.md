@@ -27,19 +27,25 @@ harness has five scenarios for them.
 
 ## Decision
 
-1. **Both ways.** `fuin_group:info/2` gives the GroupInfo of the epoch,
-   signed, with the external public key and, unless told not to, the tree.
-   `enter/4` makes the commit from a GroupInfo and a key package, and
+1. **Both ways.** `fuin_group:group_info/2` gives the GroupInfo of the
+   epoch, signed, with the external public key and, unless told not to, the
+   tree. `enter/4` makes the commit from a GroupInfo and a key package, and
    `handle/3` takes one.
-2. **Taking one is said for each call.** `handle/3` takes a commit from
-   outside only with `external => true`, and answers `unsupported` without
-   it, as before. Who may come in that way, and whose leaf they may replace,
-   is a decision about identity, and point 4 of ADR 0003 leaves identity to
-   the caller. The signature on such a commit is under a key the commit
-   brings, so it shows that the sender holds that key and nothing about who
-   the sender is. The credential is in the leaf node of the commit's path,
-   which the caller can read before the call. A caller that never passes the
-   option is where it was.
+2. **Taking one is said for each call, and so is the leaf it may replace.**
+   `handle/3` takes a commit from outside only with `external`: `join` for
+   one that replaces no leaf, `{replace, Leaf}` for one that replaces that
+   leaf. Without it, or if the commit does something else than was said, the
+   answer is `unsupported`. It was `sender`. Who may come in that way, and in
+   whose place, is a decision about identity, and point 4 of ADR 0003 leaves
+   identity to the caller. The signature on such a commit is under a key the
+   commit brings, so it shows that the sender holds that key and nothing
+   about who the sender is. `entering/1` gives the caller the leaf node of
+   the commit's path, with the credential in it, and the leaf it would
+   replace. A caller that never passes the option takes no such commit.
+
+   Coming in and replacing someone are two decisions. One switch for both
+   would let anyone who may join put any member out, in a caller that only
+   asked whether they may join.
 3. **What it may hold is what the section lists.** One ExternalInit, one
    Remove at most, PSKs, all inside the commit and none by reference, and an
    update path. Anything else is `proposals`, and no path is `path`. The leaf
@@ -54,7 +60,8 @@ harness has five scenarios for them.
    a newer GroupInfo. The signature of the GroupInfo, the tree hash and the
    tree are checked as `join/4` checks them. The confirmation tag is not:
    only a member can. A GroupInfo that is not of the current epoch gives a
-   commit the group refuses.
+   commit the group refuses, so the caller sends nothing with the group
+   until the delivery service has taken the commit.
 5. **The commit made here names external PSKs only.** Whoever comes in holds
    no resumption PSK of the group. One that is received and names one is
    held to [ADR 0005](0005-resumption-after-remove.md): the one who comes in
@@ -62,14 +69,16 @@ harness has five scenarios for them.
 6. **The external secret is kept for the epoch.** The state holds one more
    secret, and drops it with the epoch. ADR 0003 said this could be added
    without changing the state. It could not: a group kept from before this
-   change has no external secret until its next epoch, and until then
-   `info/2` and a commit from outside fail with `badarg`.
+   change has no external secret until its next epoch. Until then
+   `group_info/2` fails with `badarg` and a commit from outside is
+   `unsupported`.
 7. **An ExternalInit in a member's commit is `proposals`.** It was
    `unsupported`. It is now something the library knows, in a place it may
    not be.
 8. **A member that is replaced is told `removed`.** As for any commit that
-   removes it, before the path and the PSKs are looked at. `By` is the leaf
-   of the one who came in, which may be the leaf the member had.
+   removes it, once the leaf node of the path is checked and before the path
+   is opened and the PSKs are looked up. `By` is the leaf of the one who
+   came in, which may be the leaf the member had.
 
 ## Consequences
 
@@ -80,10 +89,27 @@ implementation, 760 of them with both in the group. The interop client takes
 every commit from outside, since it has no one to ask.
 
 A GroupInfo is a way in. Whoever has one for the current epoch can come into
-a group whose members take such commits, and can replace one member as it
-does. A member decides that by what it passes to `handle/3`. The members of a
-group should decide alike: one that refuses a commit the others take is left
-behind.
+a group whose members take such commits, and can replace a member if they
+let it. A member decides that by what it passes to `handle/3`. The members of
+a group should decide alike: one that refuses a commit the others take is
+left behind.
+
+Written down, not fixed:
+
+- A member that is replaced cannot check the commit past the leaf node of
+  its path, so `removed` is what whoever sent the commit claims. For a
+  member's commit that takes a key of the group. Here it takes the GroupInfo
+  and a caller that named the member's own leaf in `external`. A caller that
+  drops its state on `removed` should name its own leaf only for an identity
+  it takes to be its own.
+- Someone who was a member in an epoch can hand out the GroupInfo of that
+  epoch later. Whoever comes in from it gets an epoch that no group is in
+  and that the one who handed it out can read. That is why nothing is sent
+  with the group of `enter/4` before the delivery service has taken the
+  commit. Nothing in the library holds the caller to it.
+- `enter/4` does the work of `join/4` on a tree someone else chose: about
+  eleven seconds for a tree of 65536 members on suite 1. `max_leaves` bounds
+  it.
 
 Someone outside who has the GroupInfo can make a member do the work of a
 commit before the confirmation tag fails: one signature, and a walk of the

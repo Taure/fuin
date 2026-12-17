@@ -30,7 +30,8 @@ through `fuin_suite:mac/3`.
 
 -doc """
 The secrets of one epoch. `encryption` goes to `fuin_secret_tree:new/3` and is
-not kept after that. `init` and `external` are kept for the next epoch only.
+not kept after that. `init` is kept for the next epoch only, and `external`
+for this one.
 """.
 -type epoch() :: #{
     init := binary(),

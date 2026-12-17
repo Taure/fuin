@@ -29,7 +29,7 @@ proposals decides how large a group may get.
     hash/3,
     add/2,
     add/3,
-    room/1,
+    seat/1,
     update/3,
     remove/2,
     key/2,
@@ -276,8 +276,8 @@ blank leaf, or a new one. The leaf stays blank. For someone who comes in by a
 commit of its own, section 12.4.3.2: `rekey/4` and `place/3` then set the
 leaf and all above it, so nothing is listed as unmerged.
 """.
--spec room(t()) -> {Leaf :: fuin_wire:u32(), t()}.
-room(#{leaves := Leaves, nodes := Nodes} = Tree) ->
+-spec seat(t()) -> {Leaf :: fuin_wire:u32(), t()}.
+seat(#{leaves := Leaves, nodes := Nodes} = Tree) ->
     {Leaf, Grown} = free(0, Leaves, Nodes),
     {Leaf, Tree#{leaves := Grown}}.
 
@@ -388,7 +388,7 @@ keyed(Suite, Tree, [{Index, Copath} | Above], [Key | Keys], Nodes) ->
 
 -doc """
 Sets a leaf and leaves the parents above it as they are. For the leaf of an
-update path, after `rekey/4`: a member's own, or the blank one `room/1` found.
+update path, after `rekey/4`: a member's own, or the blank one `seat/1` found.
 Fails for a leaf the tree has no place for.
 """.
 -spec place(t(), fuin_wire:u32(), fuin_wire:leaf_node()) -> t().

@@ -143,6 +143,8 @@ export_to(Suite, Recipient, Info, Context, Length) ->
         {ok, Dh} ?= dh(Kem, Recipient, Ephemeral),
         Shared = shared(Kem, Dh, <<Enc/binary, Recipient/binary>>),
         {ok, Enc, exported(Suite, Shared, Info, Context, Length)}
+    else
+        {error, invalid_key} -> {error, invalid_key}
     end.
 
 -doc "Fails for a private key that is the wrong size or out of range.".
@@ -155,6 +157,8 @@ export_from(Suite, Enc, Private, Info, Context, Length) ->
         {ok, Dh} ?= dh(Kem, Enc, Private),
         Shared = shared(Kem, Dh, <<Enc/binary, Public/binary>>),
         {ok, exported(Suite, Shared, Info, Context, Length)}
+    else
+        {error, invalid_key} -> {error, invalid_key}
     end.
 
 kem(#{kem := Kem}) -> Kem.

@@ -41,10 +41,11 @@ went in is used up: sending from it again uses a key twice.
 Nothing here knows the time. The lifetime of a key package is checked only by
 a call that is given `now`.
 
-A group can also be come into without a Welcome. A member gives out
-`fuin_group:info/2`, and `fuin_group:enter/4` makes a commit from it that the
-members take with `fuin_group:handle/3` and `external => true`. Who may come
-in that way is for the caller to decide:
+Someone can also come into a group without a Welcome. A member gives out
+`fuin_group:group_info/2`, and `fuin_group:enter/4` makes a commit from it.
+The members take it with `fuin_group:handle/3` and `external`, which says
+whether it may replace a leaf and which. Who may come in that way is for the
+caller to decide, from what `fuin_group:entering/1` shows:
 [ADR 0006](docs/adr/0006-external-commits.md).
 
 A message is a term. `fuin_encode:message/1` and `fuin_decode:message/1` take

@@ -39,7 +39,7 @@ the runner and the scenarios.
    from the repository and never from Hex: the build stops if the link to it
    is missing.
 3. **Nothing of the working group's is in this repository.** `fetch.sh` takes
-   the protobuf file, the runner and three scenario files at the commit the
+   the protobuf file, the runner and four scenario files at the commit the
    vectors are pinned to, and checks each against a hash. The generated code
    is not committed either. The Go module file and its checksums are our own:
    the one in that repository does not build as it stands.
