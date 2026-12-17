@@ -25,7 +25,8 @@ group context extension that is not one RFC 9420 defines.
 What is left to the caller:
 
 - whether the identity in a credential is who it says it is. `members/1`
-  gives the credentials to check, after joining and after every commit. A
+  gives the credentials to check, after joining and after every commit, and
+  `proposals/1` those that wait, before a commit made here takes them. A
   certificate is never opened here: that the first one of an X.509
   credential holds the signature key of its leaf is part of that check;
 - the time. The lifetime of a key package is only checked by a call that is
@@ -59,6 +60,7 @@ and a nonce twice.
     epoch/1,
     me/1,
     members/1,
+    proposals/1,
     tree/1,
     authenticator/1,
     export/4
@@ -201,6 +203,9 @@ refuses as too large, the others move on with.
 
 -doc """
 - `proposals`: proposals to put in the commit itself;
+- `leave`: references of proposals that wait and that the commit is to leave
+  out, as the caller does with an Add or an Update whose credential it does
+  not take: `proposals/1` shows what waits. They come back in `dropped`;
 - `path`: `false` leaves the update path out where the proposals allow it;
 - `ratchet_tree`: `false` leaves the tree out of the Welcome;
 - `psks` and `now` as for `handle/3`, `wire`, `padding` and `aad` as for
@@ -208,6 +213,7 @@ refuses as too large, the others move on with.
 """.
 -type commit_options() :: #{
     proposals => [proposal()],
+    leave => [Ref :: binary()],
     path => boolean(),
     ratchet_tree => boolean(),
     psks => #{binary() => binary()},
@@ -1530,8 +1536,11 @@ commit, and call `discard/1` on it before committing again.
     | {error, reason()}.
 commit(Group, Opts) ->
     try
-        true = known(Opts, [proposals, path, ratchet_tree, psks, now, wire, padding, aad]),
+        true = known(Opts, [proposals, leave, path, ratchet_tree, psks, now, wire, padding, aad]),
         #{me := Me, pending := Pending, staged := Staged, limits := #{proposals := Limit}} = Group,
+        Left = maps:get(leave, Opts, []),
+        [] = [Ref || Ref <- Left, not is_binary(Ref)],
+        Waiting = [Each || {Ref, _, _} = Each <- Pending, not lists:member(Ref, Left)],
         Inline = [{Me, inline(Group, Spec)} || Spec <- maps:get(proposals, Opts, [])],
         maybe
             ok ?= check(Staged =:= undefined, staged),
@@ -1542,7 +1551,7 @@ commit(Group, Opts) ->
                     [Leaf || {_, {remove, Leaf}} <- Inline]
                 ),
             {ok, _, _} ?= settled(Group, Inline, Opts),
-            {Kept, Change, Psks} = chosen(Group, Pending, Inline, Opts),
+            {Kept, Change, Psks} = chosen(Group, Waiting, Inline, Opts),
             List = listed(Kept) ++ Inline,
             ok ?= check(length(List) =< Limit, too_many),
             Proposals =
@@ -1617,7 +1626,8 @@ narrowed(Group, [Taken | Fewer], Pending, Inline, Opts) ->
     signatures := #{binary() => fuin_wire:u32()},
     held := #{binary() => []},
     resumption := [{fuin_wire:u64(), binary()}],
-    external := #{binary() => binary()}
+    external := #{binary() => binary()},
+    census := fuin_leaf_node:census()
 }.
 
 %% Picks among the proposals that wait, so that what is left goes together.
@@ -1651,10 +1661,11 @@ sound(Group, Pending, Inline, Opts) ->
         signatures => #{},
         held => #{},
         resumption => [],
-        external => maps:get(psks, Opts, #{})
+        external => maps:get(psks, Opts, #{}),
+        census => fuin_leaf_node:census([])
     },
     Seen0 = #{Claim => [] || {Sender, Proposal} <- Inline, Claim <- claims(Sender, Proposal)},
-    {Removes, Seen1} = picked(Facts0, [Each || {_, _, {remove, _}} = Each <- Pending], Seen0),
+    {Removes, Seen1, _} = picked(Facts0, [Each || {_, _, {remove, _}} = Each <- Pending], Seen0),
     Removed =
         [Leaf || {_, {remove, Leaf}} <- Inline] ++ [Leaf || {_, _, {remove, Leaf}} <- Removes],
     {ok, Tree1} = removed(Tree, Removed),
@@ -1665,11 +1676,14 @@ sound(Group, Pending, Inline, Opts) ->
         rules := Rules,
         resumption := usable(Group, Removed),
         signatures := #{Key => Leaf || {Leaf, #{signature_key := Key}} <- Members},
-        held := #{Key => [] || Key <- fuin_tree:keys(Tree1)}
+        held := #{Key => [] || Key <- fuin_tree:keys(Tree1)},
+        census := fuin_leaf_node:census(
+            staying(Tree1, []) ++ [Leaf || {_, {add, #{leaf_node := Leaf}}} <- Inline]
+        )
     },
     Updates = newest([Each || {_, _, {update, _}} = Each <- Pending], []),
-    {Updated, Seen2} = picked(Facts, Updates, Seen1),
-    {Adds, Seen3} = picked(Facts, [Each || {_, _, {add, _}} = Each <- Pending], Seen2),
+    {Updated, Seen2, Facts1} = picked(Facts, Updates, Seen1),
+    {Adds, Seen3, _} = picked(Facts1, [Each || {_, _, {add, _}} = Each <- Pending], Seen2),
     Given = length([Add || {_, {add, _}} = Add <- Inline]),
     Room = widest(fuin_tree:leaves(Tree1), MaxLeaves) - length(Members) - Given,
     Entering =
@@ -1678,7 +1692,7 @@ sound(Group, Pending, Inline, Opts) ->
             [_ | _] -> []
         end,
     Grown = Given > 0 orelse Entering =/= [],
-    {Psks, _} = picked(
+    {Psks, _, _} = picked(
         Facts,
         [Each || {_, _, {psk, Id}} = Each <- Pending, not (Grown andalso resumed(Id))],
         Seen3
@@ -1710,20 +1724,48 @@ extended(Suite, Rules0, Members, Now, Pending, Inline, Seen) ->
             {[], Rules0}
     end.
 
--spec picked(facts(), [pending()], #{term() => []}) -> {[pending()], #{term() => []}}.
-picked(_, [], Seen) ->
-    {[], Seen};
+-spec picked(facts(), [pending()], #{term() => []}) ->
+    {[pending()], #{term() => []}, facts()}.
+picked(Facts, [], Seen) ->
+    {[], Seen, Facts};
 picked(Facts, [{_, Sender, Proposal} = Each | Rest], Seen) ->
     Claims = claims(Sender, Proposal),
-    case [] =:= [Claim || Claim <- Claims, is_map_key(Claim, Seen)] andalso fits(Facts, Each) of
+    Free = [] =:= [Claim || Claim <- Claims, is_map_key(Claim, Seen)],
+    case Free andalso fits(Facts, Each) of
         true ->
-            {More, Seen1} = picked(
-                Facts, Rest, maps:merge(Seen, #{Claim => [] || Claim <- Claims})
-            ),
-            {[Each | More], Seen1};
+            case counted(Facts, Each) of
+                {ok, Facts1} ->
+                    {More, Seen1, Facts2} = picked(
+                        Facts1, Rest, maps:merge(Seen, #{Claim => [] || Claim <- Claims})
+                    ),
+                    {[Each | More], Seen1, Facts2};
+                error ->
+                    picked(Facts, Rest, Seen)
+            end;
         false ->
             picked(Facts, Rest, Seen)
     end.
+
+%% Section 7.3 for a leaf that a proposal brings: every member still lists
+%% the credential type of every member once it is in, those that proposals
+%% picked before it brought among them.
+-spec counted(facts(), pending()) -> {ok, facts()} | error.
+counted(#{tree := Tree, census := Census} = Facts, {_, Sender, {update, Leaf}}) ->
+    case fuin_tree:member(Tree, Sender) of
+        {ok, Old} ->
+            recounted(
+                Facts, fuin_leaf_node:added(fuin_leaf_node:removed(Census, Old), Leaf)
+            );
+        {error, no_member} ->
+            error
+    end;
+counted(#{census := Census} = Facts, {_, _, {add, #{leaf_node := Leaf}}}) ->
+    recounted(Facts, fuin_leaf_node:added(Census, Leaf));
+counted(Facts, _) ->
+    {ok, Facts}.
+
+recounted(Facts, {ok, Census}) -> {ok, Facts#{census := Census}};
+recounted(_, {error, credential}) -> error.
 
 %% What a proposal takes that no other proposal in the same commit may take.
 claims(_, {remove, Leaf}) ->
@@ -1928,6 +1970,21 @@ members(Group) ->
     try
         #{tree := Tree} = Group,
         fuin_tree:members(Tree)
+    catch
+        error:_ -> error(badarg)
+    end.
+
+-doc """
+The proposals that wait for a commit, the oldest first, each with the
+reference `handle/3` or `propose/3` gave and the leaf of who sent it. They
+are kept as they came: a commit made here leaves out those that do not hold,
+and those the caller names in `leave`.
+""".
+-spec proposals(t()) -> [{Ref :: binary(), Sender :: fuin_wire:u32(), fuin_wire:proposal()}].
+proposals(Group) ->
+    try
+        #{pending := Pending} = Group,
+        Pending
     catch
         error:_ -> error(badarg)
     end.

@@ -16,6 +16,11 @@ nothing else.
 `credentials`: the credential types the client can judge, which its leaf
 lists. Without it, the type of its own credential and no other. A group holds
 only members who list the type of every member.
+
+To list `x509` is to say the caller checks every chain it meets, and that the
+first certificate holds the signature key of its leaf. This library opens no
+certificate, so a caller that lists it and does not check takes any chain
+from anyone.
 """.
 -type options() :: #{credentials => [basic | x509]}.
 
@@ -34,12 +39,7 @@ key pair of the client, as `fuin_suite:key_pair/1` makes one.
     {NotBefore :: fuin_wire:u64(), NotAfter :: fuin_wire:u64()}
 ) -> {fuin_wire:key_package(), private()}.
 new(Suite, SignaturePair, Identity, Lifetime) ->
-    try
-        true = is_binary(Identity),
-        new(Suite, SignaturePair, {basic, Identity}, Lifetime, #{})
-    catch
-        error:_ -> error(badarg)
-    end.
+    new(Suite, SignaturePair, {basic, Identity}, Lifetime, #{}).
 
 -doc """
 As `new/4`, with the credential given whole: `{basic, Identity}`, or
@@ -60,7 +60,7 @@ new(Suite, SignaturePair, Credential, Lifetime, Opts) ->
         #{id := Id} = Suite,
         {SignaturePublic, SignaturePrivate} = SignaturePair,
         {NotBefore, NotAfter} = Lifetime,
-        Own = kind(Credential),
+        Own = fuin_leaf_node:kind(Credential),
         [] = maps:keys(Opts) -- [credentials],
         Kinds = maps:get(credentials, Opts, [Own]),
         true = lists:member(Own, Kinds),
@@ -110,13 +110,6 @@ new(Suite, SignaturePair, Credential, Lifetime, Opts) ->
     catch
         error:_ -> error(badarg)
     end.
-
--spec kind(fuin_wire:credential()) -> basic | x509.
-kind({basic, Identity}) when is_binary(Identity) ->
-    basic;
-kind({x509, [_ | _] = Certificates}) ->
-    [] = [Each || Each <- Certificates, not is_binary(Each) orelse Each =:= <<>>],
-    x509.
 
 -doc """
 Section 10.1: the version and the suite are the group's, the leaf is one a key

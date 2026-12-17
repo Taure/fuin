@@ -52,27 +52,38 @@ A member is named by a basic credential, as above, or by a chain of
 certificates: `fuin_key_package:new/5` takes `{x509, Chain}`, each
 certificate as DER and the member's own first. fuin opens no certificate. A
 caller that lists X.509 among the types it can judge checks every chain it
-meets, and that the first certificate holds the signature key of the leaf it
-came in:
+meets, with `public_key:pkix_path_validation/3` or its own authority, and
+that the first certificate holds the signature key of the leaf it came in:
 
 ```erlang
 -include_lib("public_key/include/public_key.hrl").
 
-%% true = subject_key(First) =:= SignatureKey, for each member
+%% {ok, SignatureKey} =:= subject_key(First), for each member
 %% #{credential := {x509, [First | _]}, signature_key := SignatureKey}
-%% of fuin_group:members/1.
+%% of fuin_group:members/1. A certificate is whatever bytes a member brings.
 subject_key(Der) ->
-    #'OTPCertificate'{
-        tbsCertificate = #'OTPTBSCertificate'{
-            subjectPublicKeyInfo = #'OTPSubjectPublicKeyInfo'{
-                subjectPublicKey = #'ECPoint'{point = Point}
+    try public_key:pkix_decode_cert(Der, otp) of
+        #'OTPCertificate'{
+            tbsCertificate = #'OTPTBSCertificate'{
+                subjectPublicKeyInfo = #'OTPSubjectPublicKeyInfo'{
+                    subjectPublicKey = #'ECPoint'{point = Point}
+                }
             }
-        }
-    } = public_key:pkix_decode_cert(Der, otp),
-    Point.
+        } ->
+            {ok, Point};
+        _ ->
+            error
+    catch
+        error:_ -> error
+    end.
 ```
 
-See [ADR 0007](docs/adr/0007-x509-credentials.md).
+An authority that signs keys of more than one kind needs the algorithm of the
+certificate checked too. A leaf can get a new credential and a new key with
+any commit, so what was judged is the credential and the key, not the leaf
+index. Before a commit of its own, a caller looks at
+`fuin_group:proposals/1` and names in `leave` the Adds and Updates it does
+not take. See [ADR 0007](docs/adr/0007-x509-credentials.md).
 
 A message is a term. `fuin_encode:message/1` and `fuin_decode:message/1` take
 it to and from the wire. What the group state does and what it leaves to the

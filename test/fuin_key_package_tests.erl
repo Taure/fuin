@@ -173,6 +173,8 @@ credential_test_() ->
         Wrong(Chain, #{credentials => [x509, other]}),
         Wrong(Chain, #{credentials => x509}),
         Wrong(Chain, #{types => [x509]}),
+        ?_assertMatch({{x509, [_ | _]}, [2]}, New({x509, chain(16)}, #{})),
+        Wrong({x509, chain(17)}, #{}),
         Wrong({x509, []}, #{}),
         Wrong({x509, [<<>>]}, #{}),
         Wrong({x509, [~"certificate", not_a_certificate]}, #{}),
@@ -181,3 +183,6 @@ credential_test_() ->
         Wrong(~"alice", #{}),
         Wrong(Chain, [])
     ].
+
+chain(Count) ->
+    [~"one" || _ <- lists:seq(1, Count)].

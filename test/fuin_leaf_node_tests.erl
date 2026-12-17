@@ -114,6 +114,13 @@ suits_test_() ->
             {ok, Certified#{credential := {x509, [~"certificate"]}}, tree, None},
             {ok, Certified#{credential := {x509, [~"certificate", ~"issuer"]}}, tree, None},
             {ok, Certified, tree, None},
+            {ok, Certified#{credential := {x509, chain(16)}}, tree, None},
+            {
+                {error, credential},
+                Certified#{credential := {x509, chain(17)}},
+                tree,
+                None
+            },
             {{error, credential}, Certified#{credential := {x509, []}}, tree, None},
             {{error, credential}, Certified#{credential := {x509, [<<>>]}}, tree, None},
             {
@@ -216,3 +223,47 @@ typed_test_() ->
             {{error, credential}, [Leaf({x509, []}, [1, 2])]}
         ]
     ].
+
+kind_test_() ->
+    [
+        ?_assertEqual(basic, fuin_leaf_node:kind({basic, ~"alice"})),
+        ?_assertEqual(x509, fuin_leaf_node:kind({x509, [~"certificate", ~"issuer"]})),
+        ?_assertEqual(x509, fuin_leaf_node:kind({x509, chain(16)})),
+        ?_assertEqual(none, fuin_leaf_node:kind({x509, chain(17)})),
+        ?_assertEqual(none, fuin_leaf_node:kind({x509, []})),
+        ?_assertEqual(none, fuin_leaf_node:kind({x509, [~"certificate", <<>>]}))
+    ].
+
+%% The count of leaves that come and go one at a time says what the walk over
+%% all of them says.
+census_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    Leaf = fun(Credential, Listed) ->
+        {_, #{capabilities := Capabilities} = Base} = leaf(Suite, {key_package, 10, 20}),
+        Base#{credential := Credential, capabilities := Capabilities#{credentials := Listed}}
+    end,
+    Chain = {x509, [~"certificate"]},
+    Plain = Leaf({basic, ~"a"}, [1]),
+    Versed = Leaf({basic, ~"b"}, [1, 2, 2]),
+    Chained = Leaf(Chain, [2, 1]),
+    Census = fuin_leaf_node:census([Versed, Versed]),
+    {ok, Wide} = fuin_leaf_node:added(Census, Chained),
+    ?assertEqual({error, credential}, fuin_leaf_node:added(Wide, Plain)),
+    {ok, Narrow} = fuin_leaf_node:added(Census, Plain),
+    ?assertEqual({error, credential}, fuin_leaf_node:added(Narrow, Chained)),
+    ?assertEqual(Census, fuin_leaf_node:removed(Wide, Chained)),
+    ?assertEqual(Census, fuin_leaf_node:removed(Narrow, Plain)),
+    ?assertEqual(
+        fuin_leaf_node:census([Versed, Chained]),
+        fuin_leaf_node:removed(Wide, Versed)
+    ),
+    ?assertMatch({ok, _}, fuin_leaf_node:added(fuin_leaf_node:removed(Narrow, Plain), Chained)),
+    ?assertEqual(
+        {error, credential}, fuin_leaf_node:added(fuin_leaf_node:census([]), Leaf(Chain, [1]))
+    ),
+    ?assertEqual(
+        {error, credential}, fuin_leaf_node:added(Census, Leaf({x509, []}, [1, 2]))
+    ).
+
+chain(Count) ->
+    [~"one" || _ <- lists:seq(1, Count)].

@@ -13,9 +13,11 @@ certificate is carried and never opened, so that its key is the signature key
 of the leaf, section 5.3, is for the caller to check too.
 """.
 
--export([sign/4, verify/3, suits/4, typed/1, no_rules/0]).
+-export([sign/4, verify/3, suits/4, kind/1, typed/1, census/1, added/2, removed/2, no_rules/0]).
 
--export_type([binding/0, place/0, rules/0]).
+-export_type([binding/0, place/0, rules/0, census/0]).
+
+-define(CHAIN, 16).
 
 -doc "Where a leaf was found. A leaf in a tree may be of any source.".
 -type place() :: key_package | update | commit | tree.
@@ -60,8 +62,9 @@ no_rules() ->
 
 -doc """
 Section 7.3, as far as a leaf can be judged without the tree it goes in: a
-credential of a type the leaf itself lists, and for X.509 at least one
-certificate, support for what the group requires, no extension it does
+credential of a type the leaf itself lists, and for X.509 one to 16
+certificates and none of them empty, support for what the group requires, no
+extension it does
 not claim to know, the source that fits where it was found, a lifetime that
 holds, and an encryption key that can be encrypted to. The lifetime is that of
 a key package and is held against the time only where a key package is taken:
@@ -94,14 +97,28 @@ suits(Suite, Leaf, Place, #{required := Required, now := Now}) ->
 check(true, _) -> ok;
 check(false, Reason) -> {error, Reason}.
 
-%% The type on the wire, section 17.5, or none for a chain that holds no
-%% certificate.
-type({basic, _}) -> 1;
-type({x509, [_ | _] = Chain}) -> present(lists:member(<<>>, Chain));
-type({x509, []}) -> none.
+-doc """
+What kind of credential a leaf may hold, or `none`: a chain of no certificate,
+of more than 16, or with an empty one in it.
+""".
+-spec kind(fuin_wire:credential()) -> basic | x509 | none.
+kind({basic, _}) ->
+    basic;
+kind({x509, [_ | _] = Chain}) when length(Chain) =< ?CHAIN ->
+    case lists:member(<<>>, Chain) of
+        false -> x509;
+        true -> none
+    end;
+kind({x509, _}) ->
+    none.
 
-present(false) -> 2;
-present(true) -> none.
+%% The type on the wire, section 17.5.
+type(Credential) ->
+    case kind(Credential) of
+        basic -> 1;
+        x509 -> 2;
+        none -> none
+    end.
 
 -doc """
 Section 7.3, for the members of a tree together: every member lists the
@@ -109,12 +126,58 @@ credential type of every member, so each can judge all the others.
 """.
 -spec typed([fuin_wire:leaf_node()]) -> ok | {error, credential}.
 typed(Leaves) ->
-    Used = lists:usort([type(Credential) || #{credential := Credential} <- Leaves]),
-    Unable = [
-        Listed
-     || #{capabilities := #{credentials := Listed}} <- Leaves, Used -- Listed =/= []
-    ],
-    check(Unable =:= [], credential).
+    held(census(Leaves)).
+
+-doc """
+How many leaves there are, how many hold a credential of each type and how
+many list each type: enough to hold `typed/1` against leaves that come and go
+one at a time, without walking the members for each.
+""".
+-opaque census() :: #{
+    leaves := non_neg_integer(),
+    used := #{fuin_wire:u16() | none => pos_integer()},
+    listed := #{fuin_wire:u16() => pos_integer()}
+}.
+
+-spec census([fuin_wire:leaf_node()]) -> census().
+census(Leaves) ->
+    tallied(Leaves, #{leaves => 0, used => #{}, listed => #{}}).
+
+tallied([], Census) -> Census;
+tallied([Leaf | Rest], Census) -> tallied(Rest, moved(Census, Leaf, 1)).
+
+-doc "The census with one more leaf, if `typed/1` then holds for all of them.".
+-spec added(census(), fuin_wire:leaf_node()) -> {ok, census()} | {error, credential}.
+added(Census, Leaf) ->
+    More = moved(Census, Leaf, 1),
+    case held(More) of
+        ok -> {ok, More};
+        {error, credential} -> {error, credential}
+    end.
+
+-doc "The census without a leaf that was counted in it.".
+-spec removed(census(), fuin_wire:leaf_node()) -> census().
+removed(Census, Leaf) ->
+    moved(Census, Leaf, -1).
+
+held(#{leaves := Leaves, used := Used, listed := Listed}) ->
+    check([Type || Type := _ <- Used, maps:get(Type, Listed, 0) =/= Leaves] =:= [], credential).
+
+moved(#{leaves := Leaves, used := Used, listed := Listed}, Leaf, By) ->
+    #{credential := Credential, capabilities := #{credentials := Types}} = Leaf,
+    #{
+        leaves => Leaves + By,
+        used => bumped([type(Credential)], Used, By),
+        listed => bumped(lists:usort(Types), Listed, By)
+    }.
+
+bumped([], Counts, _) ->
+    Counts;
+bumped([Type | Rest], Counts, By) ->
+    case maps:get(Type, Counts, 0) + By of
+        0 -> bumped(Rest, maps:remove(Type, Counts), By);
+        Count -> bumped(Rest, Counts#{Type => Count}, By)
+    end.
 
 claimed(Extensions) ->
     #{extensions => [Type || {Type, _} <- Extensions], proposals => [], credentials => []}.
