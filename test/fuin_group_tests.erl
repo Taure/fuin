@@ -1644,6 +1644,43 @@ late_test() ->
     {Back, undefined} = committed(Left, ~"b", #{proposals => [{resumption, 1}]}),
     ?assertEqual(4, fuin_group:epoch(maps:get(~"a", Back))).
 
+%% A commit that removes a member may name a resumption PSK from before that
+%% member came in: everyone who stays holds it. The newest of those who stay
+%% still sets the bound, and a proposal on its own is held to all of them.
+left_test() ->
+    {Suite, Alone} = created(1, #{}),
+    Two = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    Three = joined(Suite, Two, ~"b", [~"c"], #{}),
+    Four = #{~"a" := A, ~"b" := B, ~"c" := C} = joined(Suite, Three, ~"c", [~"d"], #{}),
+    Staying = maps:without([~"c", ~"d"], Four),
+    Both = [{remove, 2}, {remove, 3}, {resumption, 1}],
+    [
+        ?assertEqual({error, psk}, fuin_group:commit(A, #{proposals => Proposals}))
+     || Proposals <- [
+            [{resumption, 1}],
+            [{resumption, 2}],
+            [{remove, 2}, {resumption, 1}],
+            [{remove, 3}, {resumption, 1}],
+            [{remove, 2}, {resumption, 2}]
+        ]
+    ],
+    ?assertEqual({error, psk}, fuin_group:propose(A, {resumption, 1}, #{})),
+    {ok, #{commit := Commit}, _} = fuin_group:commit(A, #{proposals => Both}),
+    ?assertMatch({ok, {removed, 0}, _}, fuin_group:handle(C, wire(Commit), #{})),
+    {Left, undefined} = committed(Staying, ~"a", #{proposals => Both}),
+    ?assertEqual(4, fuin_group:epoch(maps:get(~"b", Left))),
+    {Last, undefined} = committed(maps:remove(~"d", Four), ~"b", #{
+        proposals => [{remove, 3}, {resumption, 2}]
+    }),
+    ?assertEqual(4, fuin_group:epoch(maps:get(~"c", Last))),
+    Nonce = crypto:strong_rand_bytes(fuin_suite:nh(Suite)),
+    Early = {forged, forged(B, {proposal, {psk, {resumption, application, ~"group", 1, Nonce}}})},
+    sifted(Staying, [{Early, stay}], #{proposals => [{remove, 2}, {remove, 3}]}),
+    sifted(Staying, [{Early, go}], #{proposals => [{remove, 3}]}),
+    sifted(Staying, [{{~"b", {remove, 2}}, stay}, {{~"b", {remove, 3}}, stay}, {Early, stay}], #{}),
+    {_, #{~"a" := Told}} = told(Staying, {~"b", {remove, 3}}),
+    ?assertEqual({error, psk}, fuin_group:commit(Told, #{proposals => [{resumption, 2}]})).
+
 %% A new member holds no resumption PSK, so a commit made here does not both
 %% add a member and name one: the new member wins, unless the one who commits
 %% names the PSK itself.

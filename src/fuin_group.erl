@@ -184,8 +184,10 @@ A proposal to make. `update` gives this member a new leaf key and can only be
 proposed, not put in one's own commit. `{psk, Id}` is an external PSK,
 `{resumption, Epoch}` the resumption PSK of an epoch of this group: one of
 the epochs this member keeps, and none from before the newest of the members
-came in, who does not hold it. A commit made here does not name one when it
-adds a member.
+came in, who does not hold it. A commit may name one from before a member
+came in if it removes that member, and one the caller names goes with a
+Remove the caller names too. A proposal on its own may not. A commit made
+here does not name one when it adds a member.
 """.
 -type proposal() ::
     {add, fuin_wire:key_package()}
@@ -504,12 +506,12 @@ arrived(#{arrived := Arrived}, #{removed := Removed, added := Added}, Next) ->
     Stayed = #{Leaf => Came || Leaf := Came <- Arrived, not lists:member(Leaf, Removed)},
     Next#{arrived := maps:merge(Stayed, #{Leaf => Epoch || {Leaf, _} <- Added})}.
 
-%% The resumption secrets that every member holds: those of no epoch before
-%% the newest of them came in. One who came before this member did was there
-%% for all that this member keeps.
--spec usable(t()) -> [{fuin_wire:u64(), binary()}].
-usable(#{resumption := Resumption, arrived := Arrived}) ->
-    Newest = lists:max([0 | maps:values(Arrived)]),
+%% The resumption secrets that every member holds who stays when a commit
+%% takes some out: those of no epoch before the newest of them came in. One
+%% who came before this member did was there for all that this member keeps.
+-spec usable(t(), [fuin_wire:u32()]) -> [{fuin_wire:u64(), binary()}].
+usable(#{resumption := Resumption, arrived := Arrived}, Removed) ->
+    Newest = lists:max([0 | [Came || Leaf := Came <- Arrived, not lists:member(Leaf, Removed)]]),
     [Kept || {Epoch, _} = Kept <- Resumption, Epoch >= Newest].
 
 -doc """
@@ -622,7 +624,7 @@ advanced(Group, Sender, Signed, #{proposals := Proposals, path := Path}, Opts) -
         ok ?= check(Path =/= undefined orelse not path_required(List), path),
         ok ?= leafed(Group, Change, Sender, Path),
         false ?= lists:member(Me, Removed),
-        {ok, Psks} ?= psks(Group, Ids, maps:get(psks, Opts, #{})),
+        {ok, Psks} ?= psks(Group, Removed, Ids, maps:get(psks, Opts, #{})),
         {ok, Next} ?= received(Group, Change, Sender, Path),
         {ok, Group1} ?= entered(Group, Signed, Change, Next, Psks),
         {ok, {commit, Sender}, Group1}
@@ -824,9 +826,9 @@ psk(Suite, Known, Id, External) ->
 held({_, Psk}) when is_binary(Psk) -> {ok, Psk};
 held(_) -> {error, psk}.
 
-psks(Group, Ids, External) ->
+psks(Group, Removed, Ids, External) ->
     #{suite := Suite, context := #{group_id := GroupId}} = Group,
-    looked_up(Suite, {GroupId, usable(Group)}, Ids, External).
+    looked_up(Suite, {GroupId, usable(Group, Removed)}, Ids, External).
 
 %% The tree, the keys and the commit secret a commit leaves a member who
 %% receives it, before the transcript and the key schedule move on.
@@ -948,7 +950,7 @@ propose(Group, Spec, Opts) ->
         maybe
             ok ?= room(Group),
             {Proposal, Group1} = made(Group, Spec),
-            ok ?= sendable(Group, Proposal, maps:get(now, Opts, undefined)),
+            ok ?= sendable(Group, Proposal, maps:get(now, Opts, undefined), []),
             {Signed, Message, Group2} = sent(Group1, {proposal, Proposal}, Opts),
             {ok, _, Group3} ?= kept(Group2, Me, Proposal, Signed),
             {ok, Message, Group3}
@@ -960,11 +962,13 @@ propose(Group, Spec, Opts) ->
     end.
 
 %% What this member will not send, section 12.1: a proposal that reads back
-%% as something else, a key package that does not check, a Remove of nobody
-%% and extensions the group cannot have. Whether a proposal goes with the
+%% as something else, a key package that does not check, a Remove of nobody,
+%% extensions the group cannot have and a resumption PSK that a member does
+%% not hold who is not among the removed. Whether a proposal goes with the
 %% others that wait is for the commit to say.
--spec sendable(t(), fuin_wire:proposal(), fuin_wire:u64() | undefined) -> ok | {error, reason()}.
-sendable(Group, Proposal, Now) ->
+-spec sendable(t(), fuin_wire:proposal(), fuin_wire:u64() | undefined, [fuin_wire:u32()]) ->
+    ok | {error, reason()}.
+sendable(Group, Proposal, Now, Removed) ->
     #{suite := Suite, context := #{extensions := Extensions}, tree := Tree} = Group,
     maybe
         ok ?=
@@ -983,7 +987,7 @@ sendable(Group, Proposal, Now) ->
                     {error, extensions} -> {error, extensions}
                 end;
             {psk, {resumption, _, _, _, _} = Id} ->
-                case psks(Group, [Id], #{}) of
+                case psks(Group, Removed, [Id], #{}) of
                     {ok, _} -> ok;
                     {error, psk} -> {error, psk}
                 end;
@@ -1101,7 +1105,12 @@ commit(Group, Opts) ->
         Inline = [{Me, inline(Group, Spec)} || Spec <- maps:get(proposals, Opts, [])],
         maybe
             ok ?= check(Staged =:= undefined, staged),
-            ok ?= sendable(Group, [Proposal || {_, Proposal} <- Inline]),
+            ok ?=
+                sent_along(
+                    Group,
+                    [Proposal || {_, Proposal} <- Inline],
+                    [Leaf || {_, {remove, Leaf}} <- Inline]
+                ),
             {ok, _, _} ?= settled(Group, Inline, Opts),
             {Kept, Change, Psks} = chosen(Group, Pending, Inline, Opts),
             List = listed(Kept) ++ Inline,
@@ -1122,11 +1131,11 @@ inline(Group, Spec) when Spec =/= update ->
     {Proposal, _} = made(Group, Spec),
     Proposal.
 
-sendable(_, []) ->
+sent_along(_, [], _) ->
     ok;
-sendable(Group, [Proposal | Rest]) ->
-    case sendable(Group, Proposal, undefined) of
-        ok -> sendable(Group, Rest);
+sent_along(Group, [Proposal | Rest], Removed) ->
+    case sendable(Group, Proposal, undefined, Removed) of
+        ok -> sent_along(Group, Rest, Removed);
         {error, Reason} -> {error, Reason}
     end.
 
@@ -1138,10 +1147,10 @@ listed(Pending) ->
 %% here names none when it adds one.
 settled(#{me := Me} = Group, List, Opts) ->
     maybe
-        {ok, #{ids := Ids, added := Added} = Change} ?=
+        {ok, #{ids := Ids, added := Added, removed := Removed} = Change} ?=
             changed(Group, Me, List, maps:get(now, Opts, undefined)),
         ok ?= check(Added =:= [] orelse [] =:= [Id || Id <- Ids, resumed(Id)], psk),
-        {ok, Psks} ?= psks(Group, Ids, maps:get(psks, Opts, #{})),
+        {ok, Psks} ?= psks(Group, Removed, Ids, maps:get(psks, Opts, #{})),
         {ok, Change, Psks}
     else
         {error, Reason} -> {error, Reason}
@@ -1211,20 +1220,20 @@ sound(Group, Pending, Inline, Opts) ->
         rules => Rules0,
         signatures => #{},
         held => #{},
-        resumption => usable(Group),
+        resumption => [],
         external => maps:get(psks, Opts, #{})
     },
     Seen0 = #{Claim => [] || {Sender, Proposal} <- Inline, Claim <- claims(Sender, Proposal)},
     {Removes, Seen1} = picked(Facts0, [Each || {_, _, {remove, _}} = Each <- Pending], Seen0),
-    {ok, Tree1} = removed(
-        Tree,
-        [Leaf || {_, {remove, Leaf}} <- Inline] ++ [Leaf || {_, _, {remove, Leaf}} <- Removes]
-    ),
+    Removed =
+        [Leaf || {_, {remove, Leaf}} <- Inline] ++ [Leaf || {_, _, {remove, Leaf}} <- Removes],
+    {ok, Tree1} = removed(Tree, Removed),
     Members = fuin_tree:members(Tree1),
     {Extended, Rules} = extended(Suite, Rules0, Members, Now, Pending, Inline, Seen1),
     Facts = Facts0#{
         tree := Tree1,
         rules := Rules,
+        resumption := usable(Group, Removed),
         signatures := #{Key => Leaf || {Leaf, #{signature_key := Key}} <- Members},
         held := #{Key => [] || Key <- fuin_tree:keys(Tree1)}
     },
