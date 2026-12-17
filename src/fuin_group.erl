@@ -184,10 +184,11 @@ A proposal to make. `update` gives this member a new leaf key and can only be
 proposed, not put in one's own commit. `{psk, Id}` is an external PSK,
 `{resumption, Epoch}` the resumption PSK of an epoch of this group: one of
 the epochs this member keeps, and none from before the newest of the members
-came in, who does not hold it. A commit may name one from before a member
-came in if it removes that member, and one the caller names goes with a
-Remove the caller names too. A proposal on its own may not. A commit made
-here does not name one when it adds a member.
+came in, who does not hold it. Members a commit removes do not count: it may
+name one from before members came in if it removes all of them, and one the
+caller names needs the Removes the caller names. A proposal on its own counts
+every member. A commit made here names no resumption PSK when it adds a
+member.
 """.
 -type proposal() ::
     {add, fuin_wire:key_package()}
@@ -511,7 +512,8 @@ arrived(#{arrived := Arrived}, #{removed := Removed, added := Added}, Next) ->
 %% who came before this member did was there for all that this member keeps.
 -spec usable(t(), [fuin_wire:u32()]) -> [{fuin_wire:u64(), binary()}].
 usable(#{resumption := Resumption, arrived := Arrived}, Removed) ->
-    Newest = lists:max([0 | [Came || Leaf := Came <- Arrived, not lists:member(Leaf, Removed)]]),
+    Gone = #{Leaf => [] || Leaf <- Removed},
+    Newest = lists:max([0 | [Came || Leaf := Came <- Arrived, not is_map_key(Leaf, Gone)]]),
     [Kept || {Epoch, _} = Kept <- Resumption, Epoch >= Newest].
 
 -doc """

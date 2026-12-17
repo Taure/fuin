@@ -10,8 +10,9 @@ both clients in the group. A runner that ran nothing, ran the same pairing
 twice or paired nothing does not pass.
 
 A run must pass, with one exception. A scenario may name members who do what
-fuin refuses to do. A run in which fuin is one of them must end with that
-refusal and nothing else, and one in which it is none of them must pass.
+fuin refuses to do, each with the step at which it does it. A run in which
+fuin is one of them must end with that refusal, at the first such step, and
+nothing else. One in which it is none of them must pass.
 
 The runner ends with 1 if any run stopped and with 0 if none did. Anything
 else is a failure too.
@@ -23,13 +24,14 @@ else is a failure too.
 
 -doc """
 What was asked of the runner and how it ended. `refused` has, for a scenario,
-the members who must not be fuin for it to pass.
+the members who must not be fuin for it to pass, each with the step at which
+fuin refuses.
 """.
 -type asked() :: #{
     suites := pos_integer(),
     clients := pos_integer(),
     code := integer(),
-    refused := #{binary() => [binary()]}
+    refused := #{binary() => [{binary(), non_neg_integer()}]}
 }.
 
 -type verdict() :: #{
@@ -130,24 +132,25 @@ theirs(_) -> "".
 %% How a run ended, held against how it should have.
 ended(Result, Members, Refusing) ->
     case {due(Result, Members, Refusing), stopped(Result)} of
-        {false, false} ->
+        {[], false} ->
             passed;
-        {true, true} when map_get(~"error", Result) =:= ?REFUSAL ->
+        {[Step | _], true} when
+            map_get(~"failed_step", Result) =:= Step, map_get(~"error", Result) =:= ?REFUSAL
+        ->
             refused;
-        {true, false} ->
+        {[_ | _], false} ->
             {failed, [described(Result), "passed, and fuin refuses a part of it"]};
         {_, true} ->
             {failed, [described(Result), failure(Result)]}
     end.
 
-%% Whether fuin is one of the members who do what it refuses to do. A run
-%% that does not name every member is held to passing.
+%% The steps at which fuin does what it refuses to do, the first of them
+%% first. A run that does not name every member is held to passing.
 due(#{~"actors" := Actors}, Members, Refusing) when is_map(Actors), map_size(Actors) =:= Members ->
-    [] =/= [Actor || Actor <- Refusing, maps:get(Actor, Actors, none) =:= ~"fuin"];
+    lists:sort([Step || {Actor, Step} <- Refusing, maps:get(Actor, Actors, none) =:= ~"fuin"]);
 due(_, _, _) ->
-    false.
+    [].
 
-stopped(#{~"failed_step" := _, ~"error" := _}) -> true;
 stopped(#{~"failed_step" := _}) -> true;
 stopped(#{~"error" := _}) -> true;
 stopped(#{}) -> false;

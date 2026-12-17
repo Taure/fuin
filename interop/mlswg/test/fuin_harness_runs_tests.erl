@@ -67,9 +67,9 @@ code_test() ->
     [_, _] = failures(Runs#{~"pair" := [failed(First) | Pair]}, asked(1, 1, 0)),
     [_] = failures(Runs, asked(1, 1, 124)).
 
-%% In `pair`, bob does what fuin refuses to do.
+%% In `pair`, bob does what fuin refuses to do, at step 3.
 refused_test() ->
-    Asked = (asked(1, 2, 1))#{refused := #{~"pair" => [~"bob"]}},
+    Asked = (asked(1, 2, 1))#{refused := #{~"pair" => [{~"bob", 3}]}},
     Runs = runs([2], [~"fuin", ~"OpenMLS"]),
     Refused = each(Runs, ~"pair", fun
         (#{~"actors" := #{~"bob" := ~"fuin"}} = Run) -> refused(Run);
@@ -89,11 +89,40 @@ refused_test() ->
         (Run) -> Run
     end),
     ?assertEqual(5, length(failures(Unnamed, Asked))),
+    Elsewhere = each(Refused, ~"pair", fun
+        (#{~"error" := _} = Run) -> Run#{~"failed_step" := 2};
+        (Run) -> Run
+    end),
+    ?assertEqual(4, length(failures(Elsewhere, Asked))),
+    Unsaid = each(Refused, ~"pair", fun
+        (#{~"error" := _} = Run) -> maps:remove(~"error", Run);
+        (Run) -> Run
+    end),
+    ?assertEqual(4, length(failures(Unsaid, Asked))),
     Alone = each(runs([2], [~"fuin"]), ~"pair", fun refused/1),
     ?assertMatch(
         #{refused := 2, failures := []},
-        check(Alone, (asked(1, 1, 1))#{refused := #{~"pair" => [~"bob"]}})
+        check(Alone, (asked(1, 1, 1))#{refused := #{~"pair" => [{~"bob", 3}]}})
     ).
+
+%% Either of two members does it, alice at a later step than bob: the run
+%% ends at the first step at which fuin is the one.
+either_test() ->
+    Asked = (asked(1, 2, 1))#{refused := #{~"pair" => [{~"alice", 5}, {~"bob", 3}]}},
+    Runs = runs([2], [~"fuin", ~"OpenMLS"]),
+    Refused = each(Runs, ~"pair", fun
+        (#{~"actors" := #{~"bob" := ~"fuin"}} = Run) -> refused(Run);
+        (#{~"actors" := #{~"alice" := ~"fuin"}} = Run) -> (refused(Run))#{~"failed_step" := 5};
+        (Run) -> Run
+    end),
+    ?assertMatch(#{refused := 6, stopped := 6, failures := []}, check(Refused, Asked)),
+    Late = each(Refused, ~"pair", fun
+        (#{~"actors" := #{~"alice" := ~"fuin", ~"bob" := ~"fuin"}} = Run) ->
+            Run#{~"failed_step" := 5};
+        (Run) ->
+            Run
+    end),
+    ?assertEqual(2, length(failures(Late, Asked))).
 
 nothing_test() ->
     Asked = asked(1, 1, 0),

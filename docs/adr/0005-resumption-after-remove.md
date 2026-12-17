@@ -37,9 +37,9 @@ leaves refused:
 
 ## Decision
 
-1. **The newest member is counted among those who stay.** A commit may name
-   a resumption PSK of an epoch from before a member came in if it removes
-   that member. The epoch is still none from before the newest of the
+1. **The newest member is the newest of those who stay.** A commit may name
+   a resumption PSK of an epoch from before members came in if it removes
+   all of them. The epoch is still none from before the newest of the
    members the commit leaves in. This holds for a commit that is received
    and for one made here. A member the commit removes is told so before any
    PSK is looked up, as before.

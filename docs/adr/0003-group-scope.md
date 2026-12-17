@@ -7,7 +7,7 @@ Date: 2026-12-17
 Accepted. Supersedes the scope lists of [ADR 0001](0001-scope.md). Its build
 order and its "never in this library" list stand.
 [ADR 0005](0005-resumption-after-remove.md) changes one rule in point 1: the
-newest member is counted among those a commit leaves in.
+newest member is the newest of those a commit leaves in.
 
 ## Context
 

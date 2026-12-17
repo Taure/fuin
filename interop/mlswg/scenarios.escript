@@ -5,14 +5,15 @@
 -define(LIMIT, 67108864).
 
 %% Scenarios of the working group that script what fuin refuses to do, with
-%% the members who do it. fuin does not propose a resumption PSK from before a
-%% member came in, and does not commit one along with an Add: ADR 0005. A run
-%% passes if none of these members is fuin, and must end with the refusal if
-%% one is. They go in a file of their own.
+%% the members who do it and the step at which each does. fuin does not
+%% propose a resumption PSK from before a member came in, steps 13, and does
+%% not commit one along with an Add, step 16: ADR 0005. A run passes if none
+%% of these members is fuin, and must end with the refusal at the first such
+%% step if one is. They go in a file of their own.
 refused() ->
     #{
-        ~"all_together_alice_proposes" => [~"alice"],
-        ~"all_together_bob_proposes" => [~"alice", ~"bob"]
+        ~"all_together_alice_proposes" => [{~"alice", 13}],
+        ~"all_together_bob_proposes" => [{~"bob", 13}, {~"alice", 16}]
     }.
 
 files() ->
@@ -45,8 +46,10 @@ main(["check", Config, Result, Suites, Clients, Code]) ->
     [io:format("  ~s~n", [Failure]) || Failure <- Failures],
     case Failures of
         [] ->
-            io:format("~b runs, ~b of them with both clients, ~b refused as they should be~n", [
-                Runs, Mixed, Refused
+            io:format("~b runs, ~b of them with both clients~s~n", [
+                Runs,
+                Mixed,
+                [io_lib:format(", ~b refused as they should be", [Refused]) || Refused > 0]
             ]);
         _ ->
             halt(1)
