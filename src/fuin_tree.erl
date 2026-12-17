@@ -10,11 +10,16 @@ Nothing here is secret. The private keys of a member live elsewhere.
 
 A tree that came from someone else must pass `validate/3` before it is
 trusted, and its tree hash must match the one the group signed.
+
+A tree copies every binary it is given, so it does not keep the message a
+node arrived in alive. `add/2` grows a tree without limit: whoever applies
+proposals decides how large a group may get.
 """.
 
 -export([
     new/1,
     from_nodes/1,
+    from_nodes/2,
     to_nodes/1,
     leaves/1,
     member/2,
@@ -30,22 +35,42 @@ trusted, and its tree hash must match the one the group signed.
 
 -export_type([t/0]).
 
+-define(LEAVES, 65536).
+
 -opaque t() :: #{leaves := pos_integer(), nodes := nodes()}.
 
 -type nodes() :: #{fuin_tree_math:index() => fuin_wire:tree_node()}.
 
+-type hashes() :: #{fuin_tree_math:index() => binary()}.
+
 -doc "The tree of a group with one member.".
 -spec new(fuin_wire:leaf_node()) -> t().
 new(Leaf) ->
-    #{leaves => 1, nodes => #{0 => {leaf, Leaf}}}.
+    #{leaves => 1, nodes => #{0 => copied({leaf, Leaf})}}.
+
+-doc "`from_nodes/2` for a tree of at most 65536 leaves.".
+-spec from_nodes(fuin_wire:ratchet_tree()) -> {ok, t()} | {error, invalid_tree | too_large}.
+from_nodes(List) ->
+    from_nodes(List, ?LEAVES).
 
 -doc """
 Builds a tree from the nodes of a `ratchet_tree` extension. The list must end
 in a node that is in use, and a leaf may only sit at an even place and a
 parent at an odd one. This checks the shape and nothing else.
+
+A tree of more than `Limit` leaves is refused. What a tree costs to hash and
+to validate grows with its leaves, in use or not, and a megabyte of blank
+nodes is half a million of them.
 """.
--spec from_nodes(fuin_wire:ratchet_tree()) -> {ok, t()} | {error, invalid_tree}.
-from_nodes(List) ->
+-spec from_nodes(fuin_wire:ratchet_tree(), pos_integer()) ->
+    {ok, t()} | {error, invalid_tree | too_large}.
+from_nodes(List, Limit) ->
+    case length(List) > 2 * Limit - 1 of
+        true -> {error, too_large};
+        false -> shaped(List)
+    end.
+
+shaped(List) ->
     Nodes = indexed(0, List),
     Misplaced = [Index || {Index, {Kind, _}} <- Nodes, Kind =/= kind(Index)],
     case List =/= [] andalso lists:last(List) =/= undefined andalso Misplaced =:= [] of
@@ -57,7 +82,38 @@ from_nodes(List) ->
     [{fuin_tree_math:index(), fuin_wire:tree_node()}].
 indexed(_, []) -> [];
 indexed(Index, [undefined | Rest]) -> indexed(Index + 1, Rest);
-indexed(Index, [Node | Rest]) -> [{Index, Node} | indexed(Index + 1, Rest)].
+indexed(Index, [Node | Rest]) -> [{Index, copied(Node)} | indexed(Index + 1, Rest)].
+
+%% A tree outlives the message its nodes came in, and a binary cut out of that
+%% message keeps all of it alive. Every binary the tree holds is its own.
+-spec copied(fuin_wire:tree_node()) -> fuin_wire:tree_node().
+copied({parent, #{encryption_key := Key, parent_hash := Hash} = Parent}) ->
+    {parent, Parent#{encryption_key := binary:copy(Key), parent_hash := binary:copy(Hash)}};
+copied({leaf, Leaf}) ->
+    #{
+        encryption_key := EncryptionKey,
+        signature_key := SignatureKey,
+        credential := Credential,
+        source := Source,
+        extensions := Extensions,
+        signature := Signature
+    } = Leaf,
+    {leaf, Leaf#{
+        encryption_key := binary:copy(EncryptionKey),
+        signature_key := binary:copy(SignatureKey),
+        credential := own(Credential),
+        source := own(Source),
+        extensions := [{Type, binary:copy(Data)} || {Type, Data} <:- Extensions],
+        signature := binary:copy(Signature)
+    }}.
+
+-spec own
+    (fuin_wire:credential()) -> fuin_wire:credential();
+    (fuin_wire:leaf_source()) -> fuin_wire:leaf_source().
+own({basic, Identity}) -> {basic, binary:copy(Identity)};
+own({x509, Certificates}) -> {x509, [binary:copy(Each) || Each <:- Certificates]};
+own({commit, ParentHash}) -> {commit, binary:copy(ParentHash)};
+own(Source) -> Source.
 
 kind(Index) when Index rem 2 =:= 0 -> leaf;
 kind(_) -> parent.
@@ -122,36 +178,43 @@ hash(Suite, #{leaves := Leaves} = Tree) ->
 
 -doc "The tree hash of the subtree under one node.".
 -spec hash(fuin_suite:t(), t(), fuin_tree_math:index()) -> binary().
-hash(Suite, #{leaves := Leaves} = Tree, Index) ->
+hash(Suite, #{leaves := Leaves, nodes := Nodes}, Index) ->
     true = fuin_tree_math:in_tree(Index, Leaves),
-    hash(Suite, Tree, Index, #{}).
+    {Hash, none} = hashed(Suite, Nodes, Index, none),
+    Hash.
 
-%% `Without` holds the leaves to treat as blank and as never having been
-%% unmerged. That is the tree a parent hash was computed over.
-hash(Suite, #{nodes := Nodes} = Tree, Index, Without) ->
+%% The tree hash of a subtree. Handed a map, it also notes the hash of every
+%% subtree inside it.
+-spec hashed(fuin_suite:t(), nodes(), fuin_tree_math:index(), none | hashes()) ->
+    {binary(), none | hashes()}.
+hashed(Suite, Nodes, Index, Hashes) ->
     case fuin_tree_math:level(Index) of
         0 ->
-            Leaf = Index div 2,
-            Node =
-                case Nodes of
-                    #{Index := {leaf, Found}} when not is_map_key(Leaf, Without) -> Found;
-                    #{} -> undefined
-                end,
-            fuin_suite:hash(Suite, fuin_encode:leaf_hash_input(Leaf, Node));
+            Hash = leaf_hash(Suite, Index div 2, maps:get(Index, Nodes, undefined)),
+            {Hash, noted(Hashes, Index, Hash)};
         _ ->
-            Left = hash(Suite, Tree, fuin_tree_math:left(Index), Without),
-            Right = hash(Suite, Tree, fuin_tree_math:right(Index), Without),
-            Node =
-                case Nodes of
-                    #{Index := {parent, #{unmerged_leaves := Unmerged} = Parent}} ->
-                        Parent#{
-                            unmerged_leaves := [L || L <- Unmerged, not is_map_key(L, Without)]
-                        };
-                    #{} ->
-                        undefined
-                end,
-            fuin_suite:hash(Suite, fuin_encode:node_hash_input(Node, Left, Right))
+            {Left, Hashes1} = hashed(Suite, Nodes, fuin_tree_math:left(Index), Hashes),
+            {Right, Hashes2} = hashed(Suite, Nodes, fuin_tree_math:right(Index), Hashes1),
+            Hash = node_hash(Suite, maps:get(Index, Nodes, undefined), Left, Right),
+            {Hash, noted(Hashes2, Index, Hash)}
     end.
+
+-spec noted(none | hashes(), fuin_tree_math:index(), binary()) -> none | hashes().
+noted(none, _, _) -> none;
+noted(Hashes, Index, Hash) -> Hashes#{Index => Hash}.
+
+-spec leaf_hash(fuin_suite:t(), fuin_wire:u32(), fuin_wire:tree_node() | undefined) -> binary().
+leaf_hash(Suite, Leaf, {leaf, Node}) ->
+    fuin_suite:hash(Suite, fuin_encode:leaf_hash_input(Leaf, Node));
+leaf_hash(Suite, Leaf, undefined) ->
+    fuin_suite:hash(Suite, fuin_encode:leaf_hash_input(Leaf, undefined)).
+
+-spec node_hash(fuin_suite:t(), fuin_wire:tree_node() | undefined, binary(), binary()) ->
+    binary().
+node_hash(Suite, {parent, Node}, Left, Right) ->
+    fuin_suite:hash(Suite, fuin_encode:node_hash_input(Node, Left, Right));
+node_hash(Suite, undefined, Left, Right) ->
+    fuin_suite:hash(Suite, fuin_encode:node_hash_input(undefined, Left, Right)).
 
 -doc """
 Puts a new member in the leftmost blank leaf, or in a new leaf if there is
@@ -162,7 +225,9 @@ it was never sent.
 add(#{leaves := Leaves, nodes := Nodes}, Node) ->
     {Leaf, Grown} = free(Leaves, Nodes),
     Above = fuin_tree_math:direct_path(2 * Leaf, Grown),
-    {Leaf, #{leaves => Grown, nodes => unmerge(Above, Leaf, Nodes#{2 * Leaf => {leaf, Node}})}}.
+    {Leaf, #{
+        leaves => Grown, nodes => unmerge(Above, Leaf, Nodes#{2 * Leaf => copied({leaf, Node})})
+    }}.
 
 -spec unmerge([fuin_tree_math:index()], fuin_wire:u32(), nodes()) -> nodes().
 unmerge([], _, Nodes) ->
@@ -183,10 +248,11 @@ insert(Leaf, Listed) -> [Leaf | Listed].
 
 -spec free(pos_integer(), nodes()) -> {fuin_wire:u32(), pos_integer()}.
 free(Leaves, Nodes) ->
-    case [Leaf || Leaf <- lists:seq(0, Leaves - 1), not is_map_key(2 * Leaf, Nodes)] of
-        [Leaf | _] -> {Leaf, Leaves};
-        [] -> {Leaves, 2 * Leaves}
-    end.
+    free(0, Leaves, Nodes).
+
+free(Leaves, Leaves, _) -> {Leaves, 2 * Leaves};
+free(Leaf, Leaves, Nodes) when is_map_key(2 * Leaf, Nodes) -> free(Leaf + 1, Leaves, Nodes);
+free(Leaf, Leaves, _) -> {Leaf, Leaves}.
 
 -doc """
 Replaces a member's leaf and blanks the parents above it, section 12.1.2.
@@ -195,7 +261,7 @@ Fails for a leaf that is not a member.
 -spec update(t(), fuin_wire:u32(), fuin_wire:leaf_node()) -> t().
 update(#{leaves := Leaves, nodes := Nodes} = Tree, Leaf, Node) when is_map_key(2 * Leaf, Nodes) ->
     Blanked = blank(Leaves, Nodes, Leaf),
-    Tree#{nodes := Blanked#{2 * Leaf => {leaf, Node}}}.
+    Tree#{nodes := Blanked#{2 * Leaf => copied({leaf, Node})}}.
 
 -doc """
 Blanks a member's leaf and the parents above it, then cuts the tree in half
@@ -226,32 +292,29 @@ truncate(Tree) ->
 Checks a tree that came from someone else, as section 12.4.3.1 asks of a
 member who joins:
 
-- every leaf in use is signed by its own signature key, for this group and
-  this place in the tree;
 - no two members share a signature key, and no two nodes share an encryption
   key;
+- every encryption key is one that can be encrypted to;
+- every leaf in use is signed by its own signature key, for this group and
+  this place in the tree;
 - the unmerged leaves of a parent are in increasing order, each is a member
   below it, and each is also listed by every parent in use between the two;
 - every parent in use is covered by a parent hash that a member signed.
 
 It does not check that a member's credential or capabilities suit the group.
+Nor does it tie a leaf from a key package to its place in the tree: only the
+tree hash the group signed does that.
 """.
 -spec validate(fuin_suite:t(), t(), binary()) ->
-    ok | {error, signature | duplicate_key | unmerged_leaves | parent_hash}.
+    ok | {error, duplicate_key | invalid_key | unmerged_leaves | signature | parent_hash}.
 validate(Suite, Tree, GroupId) ->
     maybe
-        ok ?= signed(Suite, Tree, GroupId),
         ok ?= distinct(Tree),
+        ok ?= usable(Suite, Tree),
         ok ?= listed(Tree),
+        ok ?= signed(Suite, members(Tree), GroupId),
         chained(Suite, Tree)
     end.
-
-signed(Suite, Tree, GroupId) ->
-    Bad = [
-        Leaf
-     || {Leaf, Node} <- members(Tree), not fuin_leaf_node:verify(Suite, Node, {GroupId, Leaf})
-    ],
-    passed(Bad, signature).
 
 distinct(#{nodes := Nodes} = Tree) ->
     Signature = [Key || {_, #{signature_key := Key}} <- members(Tree)],
@@ -263,6 +326,13 @@ distinct(#{nodes := Nodes} = Tree) ->
 
 repeated(Keys) -> length(lists:usort(Keys)) =/= length(Keys).
 
+usable(Suite, #{nodes := Nodes}) ->
+    Bad = [
+        Index
+     || Index := {_, #{encryption_key := Key}} <- Nodes, not fuin_hpke:valid(Suite, Key)
+    ],
+    passed(Bad, invalid_key).
+
 listed(#{leaves := Leaves, nodes := Nodes}) ->
     Bad = [
         Index
@@ -271,6 +341,9 @@ listed(#{leaves := Leaves, nodes := Nodes}) ->
             [] =/= [Leaf || Leaf <- Listed, not listed(Leaves, Nodes, Index, Leaf)]
     ],
     passed(Bad, unmerged_leaves).
+
+passed([], _) -> ok;
+passed([_ | _], Reason) -> {error, Reason}.
 
 increasing([First | [Second | _] = Rest]) -> First < Second andalso increasing(Rest);
 increasing(_) -> true.
@@ -292,36 +365,94 @@ below(Index, Above) ->
     Span = (1 bsl fuin_tree_math:level(Above)) - 1,
     Index >= Above - Span andalso Index =< Above + Span.
 
-chained(Suite, #{nodes := Nodes} = Tree) ->
-    Bad = [Index || Index := {parent, _} <- Nodes, not covered(Suite, Tree, Index)],
-    passed(Bad, parent_hash).
+signed(_, [], _) ->
+    ok;
+signed(Suite, [{Leaf, Node} | Rest], GroupId) ->
+    case fuin_leaf_node:verify(Suite, Node, {GroupId, Leaf}) of
+        true -> signed(Suite, Rest, GroupId);
+        false -> {error, signature}
+    end.
 
-passed([], _) -> ok;
-passed([_ | _], Reason) -> {error, Reason}.
+chained(Suite, #{leaves := Leaves, nodes := Nodes} = Tree) ->
+    {_, Hashes} = hashed(Suite, Nodes, fuin_tree_math:root(Leaves), #{}),
+    covered(Suite, Tree, Hashes, [Index || Index := {parent, _} <- Nodes]).
 
 %% Section 7.9.2. A parent is covered when a node below it, on one side,
 %% carries the parent hash of this parent taken over the other side, and that
 %% node is all that stands in for its side apart from the leaves added since.
-covered(Suite, Tree, Parent) ->
+covered(_, _, _, []) ->
+    ok;
+covered(Suite, Tree, Hashes, [Parent | Rest]) ->
     Left = fuin_tree_math:left(Parent),
     Right = fuin_tree_math:right(Parent),
-    linked(Suite, Tree, Parent, Left, Right) orelse linked(Suite, Tree, Parent, Right, Left).
+    case
+        linked(Suite, Tree, Hashes, Parent, Left, Right) orelse
+            linked(Suite, Tree, Hashes, Parent, Right, Left)
+    of
+        true -> covered(Suite, Tree, Hashes, Rest);
+        false -> {error, parent_hash}
+    end.
 
-linked(Suite, #{nodes := Nodes} = Tree, Parent, Child, Sibling) ->
+linked(Suite, #{nodes := Nodes} = Tree, Hashes, Parent, Child, Sibling) ->
     #{Parent := {parent, #{unmerged_leaves := Unmerged} = Node}} = Nodes,
     Resolution = resolve(Tree, Child),
     Since = [2 * Leaf || Leaf <- Unmerged, below(2 * Leaf, Child)],
     case Resolution -- Since of
         [Index] ->
+            Under = [2 * Leaf || Leaf <- Unmerged, below(2 * Leaf, Sibling)],
+            Joined = maps:from_keys(Unmerged, true),
+            Original = original(Suite, Nodes, Hashes, Sibling, Under, Joined),
             lists:sort(Resolution) =:= lists:sort([Index | Since]) andalso
-                same(carried(maps:get(Index, Nodes)), parent_hash(Suite, Tree, Node, Sibling));
+                same(carried(maps:get(Index, Nodes)), parent_hash(Suite, Node, Original));
         _ ->
             false
     end.
 
-parent_hash(Suite, Tree, Node, Sibling) ->
-    #{encryption_key := Key, parent_hash := Above, unmerged_leaves := Unmerged} = Node,
-    Original = hash(Suite, Tree, Sibling, maps:from_keys(Unmerged, true)),
+%% The tree hash a subtree had before some leaves joined: with those leaves
+%% blank and in no list of unmerged leaves. `Under` are the ones below this
+%% node. Where there are none, the hash is the one the subtree has now.
+-spec original(
+    fuin_suite:t(),
+    nodes(),
+    hashes(),
+    fuin_tree_math:index(),
+    [fuin_tree_math:index()],
+    #{fuin_wire:u32() => true}
+) -> binary().
+original(_, _, Hashes, Index, [], _) ->
+    maps:get(Index, Hashes);
+original(Suite, Nodes, Hashes, Index, Under, Joined) ->
+    case fuin_tree_math:level(Index) of
+        0 ->
+            leaf_hash(Suite, Index div 2, undefined);
+        _ ->
+            Left = original(
+                Suite,
+                Nodes,
+                Hashes,
+                fuin_tree_math:left(Index),
+                [L || L <- Under, L < Index],
+                Joined
+            ),
+            Right = original(
+                Suite,
+                Nodes,
+                Hashes,
+                fuin_tree_math:right(Index),
+                [L || L <- Under, L > Index],
+                Joined
+            ),
+            node_hash(Suite, before(maps:get(Index, Nodes, undefined), Joined), Left, Right)
+    end.
+
+-spec before(fuin_wire:tree_node() | undefined, #{fuin_wire:u32() => true}) ->
+    fuin_wire:tree_node() | undefined.
+before({parent, #{unmerged_leaves := Listed} = Parent}, Joined) ->
+    {parent, Parent#{unmerged_leaves := [Leaf || Leaf <- Listed, not is_map_key(Leaf, Joined)]}};
+before(undefined, _) ->
+    undefined.
+
+parent_hash(Suite, #{encryption_key := Key, parent_hash := Above}, Original) ->
     fuin_suite:hash(Suite, fuin_encode:parent_hash_input(Key, Above, Original)).
 
 carried({parent, #{parent_hash := Hash}}) -> Hash;

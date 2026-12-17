@@ -135,6 +135,83 @@ shape_test_() ->
             ]
         ].
 
+limit_test_() ->
+    A = {leaf, leaf(~"a")},
+    Blank = fun(Count) -> lists:duplicate(Count, undefined) end,
+    [
+        ?_assertMatch({ok, _}, fuin_tree:from_nodes([A], 1)),
+        ?_assertEqual({error, too_large}, fuin_tree:from_nodes([A, undefined, A], 1)),
+        ?_assertMatch({ok, _}, fuin_tree:from_nodes([A, undefined, A], 2)),
+        ?_assertEqual({error, too_large}, fuin_tree:from_nodes(Blank(3) ++ [A], 2)),
+        ?_assertEqual({error, too_large}, fuin_tree:from_nodes(Blank(4), 2)),
+        ?_assertEqual({error, invalid_tree}, fuin_tree:from_nodes(Blank(3), 2)),
+        ?_assertMatch({ok, _}, fuin_tree:from_nodes(Blank(6) ++ [A], 4)),
+        ?_assertEqual({error, too_large}, fuin_tree:from_nodes(Blank(8) ++ [A], 4)),
+        ?_assertMatch({ok, _}, fuin_tree:from_nodes(Blank(131070) ++ [A])),
+        ?_assertEqual({error, too_large}, fuin_tree:from_nodes(Blank(131072) ++ [A])),
+        ?_assertMatch({ok, _}, fuin_tree:from_nodes(Blank(131072) ++ [A], 131072))
+    ].
+
+%% A tree keeps no binary that is part of a larger one.
+copied_test_() ->
+    Padding = binary:copy(<<0>>, 4096),
+    Cut = fun(Bytes) ->
+        Size = byte_size(Bytes),
+        <<Part:Size/binary, _/binary>> = <<Bytes/binary, Padding/binary>>,
+        Part
+    end,
+    Long = binary:copy(~"long ", 20),
+    Leaf = (leaf(~"a"))#{
+        encryption_key := Cut(<<Long/binary, 1>>),
+        signature_key := Cut(<<Long/binary, 2>>),
+        credential := {basic, Cut(<<Long/binary, 3>>)},
+        source := {commit, Cut(<<Long/binary, 4>>)},
+        extensions := [{7, Cut(<<Long/binary, 5>>)}],
+        signature := Cut(<<Long/binary, 6>>)
+    },
+    Chain = (leaf(~"b"))#{credential := {x509, [Cut(<<Long/binary, 7>>), Cut(<<Long/binary, 8>>)]}},
+    Parent =
+        {parent, #{
+            encryption_key => Cut(<<Long/binary, 9>>),
+            parent_hash => Cut(<<Long/binary, 10>>),
+            unmerged_leaves => []
+        }},
+    Nodes = [{leaf, Leaf}, Parent, {leaf, Chain}],
+    {1, Added} = fuin_tree:add(built([{leaf, leaf(~"c")}]), Leaf),
+    Updated = fuin_tree:update(built(Nodes), 1, Leaf#{signature := Cut(<<Long/binary, 11>>)}),
+    [
+        ?_assert(binary:referenced_byte_size(maps:get(signature, Leaf)) > 4096),
+        ?_assertEqual(Nodes, fuin_tree:to_nodes(built(Nodes)))
+    ] ++
+        [
+            ?_assertEqual([], [Each || Each <- binaries(Tree), kept(Each)])
+         || Tree <- [built(Nodes), fuin_tree:new(Leaf), Added, Updated]
+        ].
+
+kept(Binary) -> binary:referenced_byte_size(Binary) > byte_size(Binary).
+
+binaries(Tree) ->
+    lists:append([held(Node) || Node <- fuin_tree:to_nodes(Tree), Node =/= undefined]).
+
+held({parent, #{encryption_key := Key, parent_hash := Hash}}) ->
+    [Key, Hash];
+held({leaf, Leaf}) ->
+    #{
+        encryption_key := EncryptionKey,
+        signature_key := SignatureKey,
+        credential := Credential,
+        source := Source,
+        extensions := Extensions,
+        signature := Signature
+    } = Leaf,
+    [EncryptionKey, SignatureKey, Signature] ++ inner(Credential) ++ inner(Source) ++
+        [Data || {_, Data} <- Extensions].
+
+inner({basic, Identity}) -> [Identity];
+inner({x509, Certificates}) -> Certificates;
+inner({commit, Hash}) -> [Hash];
+inner(_) -> [].
+
 member_test_() ->
     A = leaf(~"a"),
     C = leaf(~"c"),
@@ -381,16 +458,20 @@ signature_test_() ->
         )
     ].
 
+fresh() ->
+    {<<Public/binary>>, _} = crypto:generate_key(ecdh, x25519),
+    Public.
+
 keys(Suite, Name) ->
     {<<Public/binary>>, <<Private/binary>>} = crypto:generate_key(eddsa, ed25519),
-    Leaf = (leaf(Name))#{signature_key := Public},
+    Leaf = (leaf(Name))#{signature_key := Public, encryption_key := fresh()},
     {Private, fuin_leaf_node:sign(Suite, Private, Leaf, {~"group", 0})}.
 
 duplicate_test_() ->
     {ok, Suite} = fuin_suite:find(1),
     {PrivateA, A} = keys(Suite, ~"a"),
     {_, B} = keys(Suite, ~"b"),
-    Same = fuin_leaf_node:sign(Suite, PrivateA, A#{encryption_key := ~"other"}, {~"group", 1}),
+    Same = fuin_leaf_node:sign(Suite, PrivateA, A#{encryption_key := fresh()}, {~"group", 1}),
     Moved = fuin_leaf_node:sign(Suite, PrivateA, A, {~"group", 1}),
     Other = fun(Leaf) ->
         fuin_leaf_node:sign(
@@ -422,7 +503,7 @@ duplicate_test_() ->
             {error, duplicate_key},
             fuin_tree:validate(
                 Suite,
-                built([{leaf, A}, undefined, {leaf, Other(B#{encryption_key := ~"b"})}]),
+                built([{leaf, A}, undefined, {leaf, Other(B#{encryption_key := fresh()})}]),
                 ~"group"
             )
         ),
@@ -438,6 +519,26 @@ duplicate_test_() ->
                 GroupId
             )
         )
+    ].
+
+%% A key nobody can encrypt to is refused before any signature is looked at,
+%% and so is a second encoding of a key the tree already holds.
+invalid_key_test_() ->
+    {Nodes, GroupId} = sample(2),
+    {leaf, #{encryption_key := <<Low:31/binary, High>>}} = hd(Nodes),
+    [
+        ?_assertEqual(
+            {error, invalid_key}, checked(changed(Nodes, Index, #{encryption_key => Key}), GroupId)
+        )
+     || Index <- [0, 1, 6],
+        Key <- [
+            <<>>,
+            ~"short",
+            binary:copy(<<0>>, 32),
+            <<1, 0:248>>,
+            <<Low/binary, (High bor 16#80)>>,
+            <<(fresh())/binary, 0>>
+        ]
     ].
 
 unmerged_test_() ->
@@ -494,7 +595,7 @@ parent_hash_test_() ->
     {Nodes, GroupId} = sample(2),
     {Figure, FigureId} = sample(13),
     {parent, #{parent_hash := Hash}} = pick(2, Nodes),
-    Fresh = crypto:strong_rand_bytes(32),
+    Fresh = fresh(),
     [
         ?_assertEqual(ok, checked(Small, SmallId)),
         ?_assertEqual(
