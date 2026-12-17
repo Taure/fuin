@@ -21,7 +21,8 @@ a message checks it with `in_tree/2` first.
     right/1,
     parent/2,
     sibling/2,
-    direct_path/2
+    direct_path/2,
+    below/2
 ]).
 
 -export_type([index/0]).
@@ -91,3 +92,9 @@ direct_path(X, Leaves) when ?INSIDE(X, Leaves) ->
 
 log2(X) ->
     length(integer_to_list(X, 2)) - 1.
+
+-doc "Whether a node is `Above` or in the subtree under it.".
+-spec below(index(), index()) -> boolean().
+below(Index, Above) ->
+    Span = (1 bsl level(Above)) - 1,
+    Index >= Above - Span andalso Index =< Above + Span.

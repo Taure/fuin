@@ -637,3 +637,143 @@ parent_hash_test_() ->
                 checked(blanked(Nodes, 0), GroupId)
             )
         ].
+
+key_test_() ->
+    Tree = built([
+        {leaf, leaf(~"a")}, parent(~"p", []), {leaf, leaf(~"b")}, undefined, {leaf, leaf(~"c")}
+    ]),
+    [
+        ?_assertEqual({ok, ~"enc a"}, fuin_tree:key(Tree, 0)),
+        ?_assertEqual({ok, ~"enc p"}, fuin_tree:key(Tree, 1)),
+        ?_assertEqual({ok, ~"enc c"}, fuin_tree:key(Tree, 4)),
+        ?_assertEqual({error, blank}, fuin_tree:key(Tree, 3)),
+        ?_assertEqual({error, blank}, fuin_tree:key(Tree, 6)),
+        ?_assertEqual({error, blank}, fuin_tree:key(Tree, 99)),
+        ?_assert(fuin_tree:fresh(Tree, [])),
+        ?_assert(fuin_tree:fresh(Tree, [~"x", ~"y"])),
+        ?_assertNot(fuin_tree:fresh(Tree, [~"x", ~"x"])),
+        ?_assertNot(fuin_tree:fresh(Tree, [~"enc a"])),
+        ?_assertNot(fuin_tree:fresh(Tree, [~"x", ~"enc p"])),
+        ?_assertNot(fuin_tree:fresh(Tree, [~"enc c", ~"x"]))
+    ].
+
+filtered_test_() ->
+    A = {leaf, leaf(~"a")},
+    B = {leaf, leaf(~"b")},
+    Tree = built([A, parent(~"p", []), B, undefined, {leaf, leaf(~"c")}]),
+    Wide = built([A, undefined, undefined, undefined, undefined, undefined, undefined, undefined, B]),
+    Unmerged = built([A, undefined, undefined, undefined, undefined, parent(~"q", [3])]),
+    [
+        ?_assertEqual([{1, 2}, {3, 5}], fuin_tree:filtered(Tree, 0)),
+        ?_assertEqual([{1, 0}, {3, 5}], fuin_tree:filtered(Tree, 1)),
+        ?_assertEqual([{3, 1}], fuin_tree:filtered(Tree, 2)),
+        ?_assertEqual([{5, 4}, {3, 1}], fuin_tree:filtered(Tree, 3)),
+        ?_assertEqual([], fuin_tree:filtered(fuin_tree:new(leaf(~"a")), 0)),
+        ?_assertEqual([{7, 11}], fuin_tree:filtered(Wide, 0)),
+        ?_assertEqual([{7, 3}], fuin_tree:filtered(Wide, 4)),
+        ?_assertEqual([{9, 8}, {7, 3}], fuin_tree:filtered(Wide, 5)),
+        ?_assertEqual([{11, 9}, {7, 3}], fuin_tree:filtered(Wide, 6)),
+        ?_assertEqual([{3, 5}], fuin_tree:filtered(Unmerged, 0)),
+        ?_assertError(function_clause, fuin_tree:filtered(Tree, 4))
+    ].
+
+rekey_test_() ->
+    {ok, Suite} = fuin_suite:find(1),
+    A = {leaf, leaf(~"a")},
+    B = {leaf, leaf(~"b")},
+    C = {leaf, leaf(~"c")},
+    Tree = built([A, parent(~"p", [1]), B, parent(~"r", [1, 2]), C, parent(~"q", [])]),
+    Hash = fun(Key, Above, Copath) ->
+        fuin_suite:hash(
+            Suite, fuin_encode:parent_hash_input(Key, Above, fuin_tree:hash(Suite, Tree, Copath))
+        )
+    end,
+    Top = Hash(~"high", <<>>, 5),
+    Set = fun(Key, ParentHash) ->
+        {parent, #{encryption_key => Key, parent_hash => ParentHash, unmerged_leaves => []}}
+    end,
+    [
+        ?_assertEqual({error, path}, fuin_tree:rekey(Suite, Tree, 0, [~"low"])),
+        ?_assertEqual({error, path}, fuin_tree:rekey(Suite, Tree, 0, [])),
+        ?_assertEqual({error, path}, fuin_tree:rekey(Suite, Tree, 0, [~"low", ~"high", ~"more"])),
+        ?_assertEqual(
+            {ok, built([A, Set(~"low", Top), B, Set(~"high", <<>>), C, parent(~"q", [])]),
+                Hash(~"low", Top, 2)},
+            fuin_tree:rekey(Suite, Tree, 0, [~"low", ~"high"])
+        ),
+        ?_assertEqual(
+            {ok, built([A, Set(~"low", Top), B, Set(~"high", <<>>), C, parent(~"q", [])]),
+                Hash(~"low", Top, 0)},
+            fuin_tree:rekey(Suite, Tree, 1, [~"low", ~"high"])
+        ),
+        ?_assertEqual(
+            {ok, built([A, parent(~"p", [1]), B, Set(~"high", <<>>), C]), Hash(~"high", <<>>, 1)},
+            fuin_tree:rekey(Suite, Tree, 2, [~"high"])
+        ),
+        ?_assertEqual(
+            {ok, fuin_tree:new(leaf(~"a")), <<>>},
+            fuin_tree:rekey(Suite, fuin_tree:new(leaf(~"a")), 0, [])
+        )
+    ].
+
+place_test_() ->
+    A = {leaf, leaf(~"a")},
+    Tree = built([A, parent(~"p", [1]), {leaf, leaf(~"b")}, parent(~"r", [])]),
+    [
+        ?_assertEqual(
+            built([A, parent(~"p", [1]), {leaf, leaf(~"c")}, parent(~"r", [])]),
+            fuin_tree:place(Tree, 1, leaf(~"c"))
+        ),
+        ?_assertError(function_clause, fuin_tree:place(Tree, 2, leaf(~"c"))),
+        ?_assertError(function_clause, fuin_tree:place(Tree, 4, leaf(~"c")))
+    ].
+
+path_copied_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    Padding = binary:copy(<<0>>, 4096),
+    Long = binary:copy(~"long ", 20),
+    <<Key:100/binary, Signature:100/binary, _/binary>> =
+        <<Long/binary, Long/binary, Padding/binary>>,
+    Tree = built([{leaf, leaf(~"a")}, undefined, {leaf, leaf(~"b")}]),
+    {ok, Keyed, _} = fuin_tree:rekey(Suite, Tree, 0, [Key]),
+    Placed = fuin_tree:place(Keyed, 0, (leaf(~"a"))#{signature := Signature}),
+    ?assert(kept(Key)),
+    ?assertEqual({ok, Key}, fuin_tree:key(Placed, 1)),
+    ?assertEqual([], [Each || Each <- binaries(Placed), kept(Each)]).
+
+%% A path set with `rekey/4` under a leaf that carries the parent hash it gave
+%% is what `validate/3` accepts.
+path_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    [{PrivateA, A}, {_, B}, {PrivateC, C}] = [
+        begin
+            {Private, Leaf} = keys(Suite, Name),
+            {Private,
+                fuin_leaf_node:sign(Suite, Private, Leaf#{source := {key_package, 0, 1}}, none)}
+        end
+     || Name <- [~"a", ~"b", ~"c"]
+    ],
+    Tree = built([{leaf, A}, undefined, {leaf, B}, undefined, {leaf, C}]),
+    ?assertEqual(ok, fuin_tree:validate(Suite, Tree, ~"group")),
+    [Low, High, Top] = [fresh(), fresh(), fresh()],
+    {ok, Keyed, Hash} = fuin_tree:rekey(Suite, Tree, 0, [Low, High]),
+    ?assertEqual({error, parent_hash}, fuin_tree:validate(Suite, Keyed, ~"group")),
+    Signed = fun(ParentHash) ->
+        fuin_leaf_node:sign(Suite, PrivateA, A#{source := {commit, ParentHash}}, {~"group", 0})
+    end,
+    ?assertEqual(
+        ok, fuin_tree:validate(Suite, fuin_tree:place(Keyed, 0, Signed(Hash)), ~"group")
+    ),
+    ?assertEqual(
+        {error, parent_hash},
+        fuin_tree:validate(Suite, fuin_tree:place(Keyed, 0, Signed(~"other")), ~"group")
+    ),
+    {ok, Again, Next} = fuin_tree:rekey(
+        Suite, fuin_tree:place(Keyed, 0, Signed(Hash)), 2, [Top]
+    ),
+    ?assertMatch({ok, _}, fuin_tree:member(Again, 2)),
+    ?assertEqual({error, blank}, fuin_tree:key(Again, 5)),
+    ?assertEqual({ok, Low}, fuin_tree:key(Again, 1)),
+    ?assertEqual({ok, Top}, fuin_tree:key(Again, 3)),
+    Last = fuin_leaf_node:sign(Suite, PrivateC, C#{source := {commit, Next}}, {~"group", 2}),
+    ?assertEqual(ok, fuin_tree:validate(Suite, fuin_tree:place(Again, 2, Last), ~"group")).
