@@ -2240,3 +2240,23 @@ capable_test() ->
     ?assertEqual({error, capabilities}, fuin_group:enter(Asked, Plain, PlainPrivate, #{})),
     {ok, Commit, _} = fuin_group:enter(Asked, Able, AblePrivate, #{}),
     ?assertMatch({ok, {entered, 1, undefined}, _}, fuin_group:handle(Strict, Commit, taking(#{}))).
+
+%% The leaf of a path may bring its sender a new signature key, and not one
+%% another member has, even when it is signed with that member's key.
+taken_key_test() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A, ~"b" := B, ~"c" := C} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    #{signature_key := Private} = groups_inside(A),
+    [{0, #{signature_key := Public}}, {1, Template} | _] = fuin_group:members(A),
+    #{tree := Tree, keys := Keys, context := #{epoch := Epoch} = Context} = groups_inside(B),
+    Next = Context#{epoch := Epoch + 1, tree_hash := <<>>},
+    {Fresh, FreshPrivate} = fuin_suite:key_pair(Suite),
+    Sent = fun(Key, Signer) ->
+        #{path := Path} = fuin_treekem:encap(
+            Suite, Tree, Keys, 1, Template#{signature_key := Key}, Signer, Next, []
+        ),
+        forged(B, {commit, #{proposals => [], path => Path}})
+    end,
+    ?assertEqual({error, confirmation_tag}, fuin_group:handle(C, Sent(Fresh, FreshPrivate), #{})),
+    ?assertEqual({error, duplicate_key}, fuin_group:handle(C, Sent(Public, Private), #{})),
+    ?assertEqual({error, duplicate_key}, fuin_group:handle(A, Sent(Public, Private), #{})).
