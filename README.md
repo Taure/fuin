@@ -20,15 +20,23 @@ Forever = {0, 16#FFFFFFFFFFFFFFFF},
 
 %% Alice makes a group and adds Bob.
 {ok, Alice0} = fuin_group:create(Suite, ~"a group id", AliceKp, AlicePriv, #{}),
-{ok, #{welcome := {welcome, Welcome}}, Staged} =
+{ok, #{welcome := {welcome, Welcome}}, Waiting} =
     fuin_group:commit(Alice0, #{proposals => [{add, BobKp}]}),
-{ok, Alice1} = fuin_group:merge(Staged),
+
+%% The delivery service took the commit, so Alice moves to the next epoch.
+{ok, Alice1} = fuin_group:merge(Waiting),
 {ok, Bob1} = fuin_group:join(Welcome, BobKp, BobPriv, #{}),
 
 %% They talk.
 {ok, Message, Alice2} = fuin_group:seal(Alice1, ~"hello", #{}),
 {ok, {application, 0, ~"hello"}, Bob2} = fuin_group:handle(Bob1, Message, #{}).
 ```
+
+Every call that returns a group returns the one to go on with. The one that
+went in is used up: sending from it again uses a key twice.
+
+Nothing here knows the time. The lifetime of a key package is checked only by
+a call that is given `now`.
 
 A message is a term. `fuin_encode:message/1` and `fuin_decode:message/1` take
 it to and from the wire. What the group state does and what it leaves to the

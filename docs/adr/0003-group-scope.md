@@ -27,29 +27,39 @@ member does not follow is one that member will break.
 1. **In scope, added.** GroupContextExtensions proposals. Resumption PSKs with
    usage `application`, for the epochs of this group that the member was in
    and still keeps. How many it keeps is a limit the caller sets.
-2. **Extensions.** The group context may hold the extensions RFC 9420 defines.
-   `required_capabilities` is parsed and enforced on every leaf.
-   `external_senders` may be there and has no effect: see 3. Any other type is
-   refused, at join and in a proposal, because this library lists no extension
-   in its own capabilities and so cannot be a member of a group that has one.
+2. **Extensions.** The group context may hold the two extensions RFC 9420
+   defines for it. `required_capabilities` is parsed and enforced on every
+   leaf. `external_senders` may be there and has no effect: see 3. Any other
+   type is refused, at join and in a proposal, because this library lists no
+   extension in its own capabilities and so cannot be a member of a group
+   that has one.
 3. **Refused, not ignored.** A proposal from outside the group, an external
    commit, a ReInit and an ExternalInit are errors. So are an X.509 credential
    and a resumption PSK with usage `reinit` or `branch`. Each has a reason
    atom, and the tests name each one.
 4. **Left to the caller, and said so.** Whether the identity in a credential
    is who it claims to be: the library hands over the leaf nodes and decides
-   nothing. The time: lifetimes are checked only against a time the caller
-   gives. The order of messages: one of another epoch is refused, not queued.
+   nothing. The time: the lifetime of a key package is checked only against a
+   time the caller gives, and only where a key package is taken, not for a
+   leaf that is already in the tree. The order of messages: one of another
+   epoch is refused, not queued.
 5. **Limits are part of the state.** The size of the tree, the number of
-   proposals an epoch holds and the number of past epochs kept are set when a
-   group is created or joined, with defaults of 65536, 1024 and 4. A commit or
-   a Welcome that goes past one is refused.
+   proposals an epoch holds and a commit names, and the number of epochs kept
+   are set when a group is created or joined, with defaults of 65536, 1024
+   and 4. A commit or a Welcome that goes past one is refused.
 6. **A commit made here is staged.** `commit/2` returns the group still in its
    epoch, with the next epoch beside it. `merge/1` moves on once the delivery
    service has taken the commit. A commit from someone else that arrives first
-   is applied and the staged one is dropped. A member never ends up in an
-   epoch the group did not enter.
-7. **One deviation from the letter of the vectors.** The generator of the
+   is applied and the staged one is dropped. There is one staged commit at a
+   time: a second `commit/2` is refused until `discard/1` has dropped the
+   first, so that `merge/1` cannot move to an epoch other than the one that
+   was sent.
+7. **A commit leaves out what it cannot commit.** A proposal that waits and
+   is not valid, or that loses its leaf to another, is left out of a commit
+   made here and reported, as section 12.2 asks. Otherwise one bad proposal
+   would keep every member from committing, and the epoch would never end. A
+   commit that is received is held to the rules in full.
+8. **One deviation from the letter of the vectors.** The generator of the
    vectors writes a P-521 private key without leading zero bytes. This library
    takes 66 bytes, as RFC 9180 has it, and the test pads the key. A private
    key never travels, so nothing about the protocol follows from it.
