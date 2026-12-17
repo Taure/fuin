@@ -47,11 +47,8 @@ parent at an odd one. This checks the shape and nothing else.
 -spec from_nodes(fuin_wire:ratchet_tree()) -> {ok, t()} | {error, invalid_tree}.
 from_nodes(List) ->
     Nodes = indexed(0, List),
-    Placed = [ok || {Index, {Kind, _}} <- Nodes, Kind =:= kind(Index)],
-    case
-        List =/= [] andalso lists:last(List) =/= undefined andalso
-            length(Placed) =:= length(Nodes)
-    of
+    Misplaced = [Index || {Index, {Kind, _}} <- Nodes, Kind =/= kind(Index)],
+    case List =/= [] andalso lists:last(List) =/= undefined andalso Misplaced =:= [] of
         true -> {ok, #{leaves => leaves_for(length(List), 1), nodes => maps:from_list(Nodes)}};
         false -> {error, invalid_tree}
     end.
@@ -89,11 +86,8 @@ member(#{nodes := Nodes}, Leaf) ->
     end.
 
 -spec members(t()) -> [{Leaf :: fuin_wire:u32(), fuin_wire:leaf_node()}].
-members(#{leaves := Leaves, nodes := Nodes}) ->
-    [
-        {Leaf, Node}
-     || Leaf <- lists:seq(0, Leaves - 1), {leaf, Node} <- [maps:get(2 * Leaf, Nodes, undefined)]
-    ].
+members(#{nodes := Nodes}) ->
+    [{Index div 2, Node} || Index := {leaf, Node} <- maps:iterator(Nodes, ordered)].
 
 -doc """
 The nodes that stand in for a node when something is encrypted to it, section

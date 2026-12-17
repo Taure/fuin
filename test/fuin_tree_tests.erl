@@ -147,6 +147,14 @@ member_test_() ->
         ?_assertEqual({error, no_member}, fuin_tree:member(Tree, 4)),
         ?_assertEqual({error, no_member}, fuin_tree:member(Tree, -1)),
         ?_assertEqual([{0, A}, {2, C}], fuin_tree:members(Tree)),
+        ?_assertEqual(
+            [{Leaf, A} || Leaf <- lists:seq(0, 39)],
+            fuin_tree:members(
+                built(
+                    lists:droplast(lists:append([[{leaf, A}, undefined] || _ <- lists:seq(0, 39)]))
+                )
+            )
+        ),
         ?_assertEqual([{0, A}], fuin_tree:members(fuin_tree:new(A))),
         ?_assertEqual([{leaf, A}], fuin_tree:to_nodes(fuin_tree:new(A))),
         ?_assertEqual(1, fuin_tree:leaves(fuin_tree:new(A)))
@@ -231,6 +239,17 @@ add_test_() ->
                     {leaf, D}
                 ])},
             fuin_tree:add(Holed, B)
+        ),
+        ?_assertEqual(
+            {0, built([{leaf, E}, undefined, {leaf, B}])},
+            fuin_tree:add(built([undefined, undefined, {leaf, B}]), E)
+        ),
+        ?_assertEqual(
+            {3,
+                built([
+                    {leaf, A}, undefined, {leaf, B}, undefined, {leaf, C}, undefined, {leaf, E}
+                ])},
+            fuin_tree:add(built([{leaf, A}, undefined, {leaf, B}, undefined, {leaf, C}]), E)
         ),
         ?_test(begin
             {1, Tree1} = fuin_tree:add(Holed, B),
