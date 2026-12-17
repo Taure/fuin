@@ -124,14 +124,16 @@ for suite in "${suites[@]}"; do
         name=$(basename "$config" .json)
         run="$name${peer:+.$peer.$suite}"
         # A scenario in drawn/ has hundreds of members. The runner hands them
-        # to the clients one way, which it draws, and is given longer.
+        # to the clients one way, which it draws, and is given longer: some
+        # three times what the slowest suite takes on a GitHub runner, and
+        # less than the job there gets.
         ways=all
         drawn=()
         limit=240
         if [ "$(dirname "$config")" = "$out/drawn" ]; then
             ways=drawn
             drawn=(-random)
-            limit=$((count * 600))
+            limit=$((960 + count * 240))
         fi
         code=0
         (
