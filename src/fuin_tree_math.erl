@@ -12,7 +12,17 @@ never returns an index outside the tree. A caller holding an index taken from
 a message checks it with `in_tree/2` first.
 """.
 
--export([in_tree/2, level/1, node_width/1, root/1, left/1, right/1, parent/2, sibling/2]).
+-export([
+    in_tree/2,
+    level/1,
+    node_width/1,
+    root/1,
+    left/1,
+    right/1,
+    parent/2,
+    sibling/2,
+    direct_path/2
+]).
 
 -export_type([index/0]).
 
@@ -66,6 +76,18 @@ sibling(X, Leaves) ->
         P when X < P -> right(P);
         P -> left(P)
     end.
+
+-doc """
+The ancestors of a node, nearest first, ending at the root. Fails for a node
+outside the tree.
+""".
+-spec direct_path(index(), pos_integer()) -> [index()].
+direct_path(X, Leaves) when ?INSIDE(X, Leaves) ->
+    %% The ancestor at level K has the low K bits set and bit K clear.
+    [
+        (X bor ((1 bsl K) - 1)) band bnot (1 bsl K)
+     || K <- lists:seq(level(X) + 1, level(Leaves - 1))
+    ].
 
 log2(X) ->
     length(integer_to_list(X, 2)) - 1.
