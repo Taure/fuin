@@ -29,7 +29,10 @@ do.
    secret returns a state that no longer holds it. The library never claims a
    secret has been wiped, and the README says so.
 2. **Secrets do not leave through the side door.** Error terms and exceptions
-   carry no key material. The library does not log. Nothing in `src/` puts a
+   carry no key material. Erlang puts the arguments of a failed function head
+   match and of a failed `crypto` call in the stack trace, so a function that
+   takes a key matches in its body and turns a `crypto` error into a bare
+   `badarg`. The library does not log. Nothing in `src/` puts a
    secret in ETS, `persistent_term`, the process dictionary or application
    env.
 3. **The state term is a secret.** It is opaque, and the caller must keep it
@@ -39,8 +42,12 @@ do.
 5. **Randomness comes from `crypto:strong_rand_bytes/1`.** There is no global
    switch that makes it deterministic. Tests that need fixed values pass them
    as arguments.
-6. **Key agreement outputs are checked.** An all-zero X25519 or X448 shared
-   secret is rejected, as RFC 9180 section 7.1.4 requires.
+6. **Keys are checked before use.** An all-zero X25519 or X448 shared secret
+   is rejected, as RFC 9180 section 7.1.4 requires. A public key is accepted
+   only in the one encoding the RFCs allow. An Ed25519 public key of small
+   order is refused: OpenSSL would verify a forged signature under it. A local
+   private key of the wrong size or range fails loudly instead of being
+   reported as the peer's fault.
 7. **A nonce is used once.** The secret tree generation counter is the only
    source of AEAD keys and nonces for messages, and it only moves forward.
 
