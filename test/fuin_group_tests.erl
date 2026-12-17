@@ -146,6 +146,7 @@ joined(Suite, Groups, Who, Names, Opts) ->
 
 agreed(Groups) ->
     [First | Rest] = maps:values(Groups),
+    [keyed(Group) || Group <- [First | Rest]],
     [
         begin
             ?assertEqual(fuin_group:epoch(First), fuin_group:epoch(Group)),
@@ -363,6 +364,14 @@ psk_test() ->
     ?assertEqual({error, psk}, fuin_group:join(Past, KeyPackage, Private, Known)).
 
 %% Only as many epochs back as the group keeps.
+%% Every private key a member holds is the key of the node it is held for.
+keyed(Group) ->
+    #{suite := Suite, tree := Tree, keys := Keys} = groups_inside(Group),
+    [
+        ?assertEqual({ok, fuin_hpke:public(Suite, Private)}, fuin_tree:key(Tree, Index))
+     || Index := Private <- Keys
+    ].
+
 kept_epochs_test() ->
     {_, Alone} = created(1, #{kept_epochs => 2}),
     {One, undefined} = committed(Alone, ~"a", #{}),
@@ -1059,12 +1068,22 @@ join_test_() ->
             fuin_encode:required_capabilities(#{
                 extensions => [], proposals => [], credentials => [2]
             })},
+    #{tree := Tree} = groups_inside(A),
+    [{leaf, Leaf} | Nodes] = fuin_tree:to_nodes(Tree),
+    Unsigned = [{leaf, Leaf#{signature := binary:copy(<<1>>, 64)}} | Nodes],
+    {ok, Spoiled} = fuin_tree:from_nodes(Unsigned),
     [
         ?_assertEqual(
             {error, Reason},
             fuin_group:join(made_up(A, KeyPackage, Change, PathSecret), KeyPackage, Private, #{})
         )
      || {Reason, Change, PathSecret} <- [
+            {signature,
+                #{
+                    extensions => [{2, fuin_encode:ratchet_tree(Unsigned)}],
+                    context => #{tree_hash => fuin_tree:hash(Suite, Spoiled)}
+                },
+                undefined},
             {confirmation_tag, #{}, undefined},
             {path_secret, #{}, crypto:strong_rand_bytes(32)},
             {path_secret, #{}, ~"short"},
@@ -1349,4 +1368,118 @@ leaving_test_() ->
             {error, source},
             fuin_group:handle(C, Removal(Good#{leaf_node := Mine}), #{})
         )
+    ].
+
+%% What the defaults are, and what a group is like right after it is made.
+defaults_test_() ->
+    {Suite, #{~"a" := A0}} = created(1, #{}),
+    {KeyPackage, Private} = member(Suite, ~"b"),
+    {ok, #{welcome := {welcome, Welcome}}, Staged} = fuin_group:commit(A0, #{
+        proposals => [{add, KeyPackage}], path => false
+    }),
+    {ok, A1} = fuin_group:merge(Staged),
+    {ok, B1} = fuin_group:join(Welcome, KeyPackage, Private, #{}),
+    {ok, #{commit := Commit}, _} = fuin_group:commit(B1, #{wire => public_message}),
+    Full = filled(A1, 1024),
+    Four = epochs(#{~"a" => A0}, 4),
+    Old = maps:get(~"a", Four),
+    Sized = fun(Opts) ->
+        {ok, {private_message, #{ciphertext := Ciphertext}}, _} = fuin_group:seal(
+            A1, ~"data", Opts
+        ),
+        byte_size(Ciphertext)
+    end,
+    [
+        {"the first member holds the key of its first leaf",
+            ?_assertMatch({ok, {commit, 1}, _}, fuin_group:handle(A1, wire(Commit), #{}))},
+        {"a key package that has run out makes no group",
+            ?_assertEqual(
+                {error, lifetime},
+                fuin_group:create(Suite, ~"group", KeyPackage, Private, #{now => 1 bsl 41})
+            )},
+        {"1024 proposals and no more",
+            ?_assertEqual({error, too_many}, fuin_group:propose(Full, {psk, ~"more"}, #{}))},
+        {"four epochs and no more", [
+            ?_assertMatch({ok, _, _}, fuin_group:commit(Old, #{proposals => [{resumption, 1}]})),
+            ?_assertEqual(
+                {error, psk}, fuin_group:commit(Old, #{proposals => [{resumption, 0}]})
+            )
+        ]},
+        {"no padding", [
+            ?_assertEqual(Sized(#{padding => 0}), Sized(#{})),
+            ?_assertEqual(Sized(#{padding => 0}) + 7, Sized(#{padding => 7}))
+        ]}
+    ].
+
+epochs(Groups, 0) ->
+    Groups;
+epochs(Groups, Left) ->
+    {Next, undefined} = committed(Groups, ~"a", #{}),
+    epochs(Next, Left - 1).
+
+filled(Group, 0) ->
+    Group;
+filled(Group, Left) ->
+    {ok, _, Next} = fuin_group:propose(Group, {psk, integer_to_binary(Left)}, #{}),
+    filled(Next, Left - 1).
+
+%% New extensions bind every member, and not only the first.
+everyone_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {Plain, #{signature := SignatureKey} = Private} = member(Suite, ~"a"),
+    #{leaf_node := #{capabilities := Capabilities} = Leaf} = Plain,
+    Able = Plain#{
+        leaf_node := fuin_leaf_node:sign(
+            Suite, SignatureKey, Leaf#{capabilities := Capabilities#{proposals := [16#F000]}}, none
+        )
+    },
+    KeyPackage = Able#{
+        signature := fuin_crypto:sign_with_label(
+            Suite, SignatureKey, ~"KeyPackageTBS", fuin_encode:key_package_tbs(Able)
+        )
+    },
+    {ok, Group} = fuin_group:create(Suite, ~"group", KeyPackage, Private, #{}),
+    Asked =
+        {extensions, [
+            {3,
+                fuin_encode:required_capabilities(#{
+                    extensions => [], proposals => [16#F000], credentials => []
+                })}
+        ]},
+    ?assertMatch({ok, _, _}, fuin_group:commit(Group, #{proposals => [Asked]})),
+    #{~"a" := A} = joined(Suite, #{~"a" => Group}, ~"a", [~"b"], #{}),
+    ?assertEqual({error, capabilities}, fuin_group:commit(A, #{proposals => [Asked]})).
+
+%% A proposal that comes twice waits once, and a commit names it once.
+twice_test_() ->
+    {Suite, Alone} = created(1, #{max_leaves => 3}),
+    #{~"a" := A, ~"b" := B} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    {KeyPackage, _} = member(Suite, ~"c"),
+    {ok, Message, _} = fuin_group:propose(B, {add, KeyPackage}, #{wire => public_message}),
+    {ok, {proposal, 1, Ref}, Once} = fuin_group:handle(A, wire(Message), #{}),
+    {ok, {proposal, 1, Ref}, Twice} = fuin_group:handle(Once, wire(Message), #{}),
+    Named = fun(Proposals) ->
+        forged(B, {commit, #{proposals => Proposals, path => undefined}})
+    end,
+    [
+        ?_assertEqual(Once, Twice),
+        {"the same reference twice",
+            ?_assertEqual(
+                {error, proposals},
+                fuin_group:handle(Once, Named([{reference, Ref}, {reference, Ref}]), #{})
+            )},
+        {"a Remove of nobody",
+            ?_assertEqual(
+                {error, proposals}, fuin_group:handle(A, Named([{proposal, {remove, 9}}]), #{})
+            )},
+        {"a tree that would be wider than three leaves", [
+            ?_assertEqual(
+                {error, too_large}, fuin_group:commit(A, #{proposals => [{add, KeyPackage}]})
+            ),
+            ?_assertEqual(
+                {error, too_large}, fuin_group:handle(Once, Named([{reference, Ref}]), #{})
+            ),
+            ?_assertMatch({ok, #{dropped := [Ref]}, _}, fuin_group:commit(Once, #{})),
+            ?_assertMatch({ok, _, _}, fuin_group:commit(B, #{proposals => [{add, KeyPackage}]}))
+        ]}
     ].
