@@ -13,8 +13,14 @@ one encoding, and `fuin_encode` gives back the bytes that were read. That is
 what lets a signature be checked over a struct that was decoded and encoded
 again.
 
-A term shares memory with the input it was read from, and can be tens of times
-its size. Limit the size of the input.
+A term shares memory with the input it was read from: one field kept alive
+keeps the whole input alive, so copy what goes into long-lived state with
+`binary:copy/1`. `group_secrets/1` is the exception and copies what it
+returns, so that the decrypted plaintext can be dropped.
+
+Reading is linear in the input, about half a microsecond a byte, but the terms
+are large: up to 60 times the input kept, and 100 times while reading. Limit
+the size of the input.
 """.
 
 -export([
@@ -59,9 +65,31 @@ group_context(Bin) -> whole(read_group_context(Bin)).
 -spec group_info(binary()) -> whole(fuin_wire:group_info()).
 group_info(Bin) -> whole(read_group_info(Bin)).
 
--doc "The result is a secret. See ADR 0002.".
+-doc """
+The result is a secret, see ADR 0002. Its binaries are copies, so nothing in
+it keeps the plaintext alive.
+""".
 -spec group_secrets(binary()) -> whole(fuin_wire:group_secrets()).
-group_secrets(Bin) -> whole(read_group_secrets(Bin)).
+group_secrets(Bin) ->
+    case whole(read_group_secrets(Bin)) of
+        {ok, #{joiner_secret := Joiner, path_secret := Path, psks := Psks}} ->
+            {ok, #{
+                joiner_secret => binary:copy(Joiner),
+                path_secret => copied(Path),
+                psks => [copied(Psk) || Psk <- Psks]
+            }};
+        {error, malformed} ->
+            {error, malformed}
+    end.
+
+copied(undefined) ->
+    undefined;
+copied({external, Id, Nonce}) ->
+    {external, binary:copy(Id), binary:copy(Nonce)};
+copied({resumption, Usage, GroupId, Epoch, Nonce}) ->
+    {resumption, Usage, binary:copy(GroupId), Epoch, binary:copy(Nonce)};
+copied(Secret) ->
+    binary:copy(Secret).
 
 -spec ratchet_tree(binary()) -> whole(fuin_wire:ratchet_tree()).
 ratchet_tree(Bin) -> whole(read_ratchet_tree(Bin)).
@@ -229,7 +257,16 @@ read_group_context(<<1:16, Suite:16, Bin0/binary>>) ->
 read_group_context(_) ->
     {error, malformed}.
 
-extensions(Bin) -> many(fun extension/1, Bin).
+%% A list of extensions holds each type at most once, section 13.4.
+extensions(Bin) ->
+    maybe
+        {ok, Extensions, Rest} ?= many(fun extension/1, Bin),
+        Types = [Type || {Type, _} <:- Extensions],
+        true ?= length(lists:usort(Types)) =:= length(Types),
+        {ok, Extensions, Rest}
+    else
+        _ -> {error, malformed}
+    end.
 
 extension(<<Type:16, Bin/binary>>) ->
     maybe
@@ -424,6 +461,7 @@ parent_node(Bin0) ->
         {ok, EncryptionKey, Bin1} ?= vec(Bin0),
         {ok, ParentHash, Bin2} ?= vec(Bin1),
         {ok, Unmerged, Rest} ?= numbers(32, Bin2),
+        true ?= Unmerged =:= lists:usort(Unmerged),
         {ok,
             #{
                 encryption_key => EncryptionKey,

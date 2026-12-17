@@ -195,6 +195,12 @@ proposal_test_() ->
             {<<6:16, 3, "kem">>, {ok, {external_init, ~"kem"}}},
             {<<7:16, 0>>, {ok, {group_context_extensions, []}}},
             {<<7:16, 5, 9:16, 2, "ab">>, {ok, {group_context_extensions, [{9, ~"ab"}]}}},
+            {
+                <<7:16, 8, 9:16, 2, "ab", 8:16, 0>>,
+                {ok, {group_context_extensions, [{9, ~"ab"}, {8, <<>>}]}}
+            },
+            {<<7:16, 8, 9:16, 2, "ab", 9:16, 0>>, {error, malformed}},
+            {<<7:16, 9, 9:16, 0, 8:16, 0, 9:16, 0>>, {error, malformed}},
             {<<7:16, 4, 9:16, 2, "ab">>, {error, malformed}},
             {<<7:16, 1, 9>>, {error, malformed}},
             {
@@ -386,6 +392,31 @@ group_secrets_test_() ->
         ?_assertEqual({error, malformed}, fuin_decode:group_secrets(<<>>))
     ].
 
+%% Each binary that comes back is its own, so the plaintext can go.
+copied_test() ->
+    Id = binary:copy(<<1>>, 100),
+    Secret = binary:copy(<<2>>, 70),
+    Psks =
+        <<1, 1:2, 100:14, Id/binary, 1:2, 70:14, Secret/binary, 2, 1, 1:2, 80:14,
+            (binary:copy(<<3>>, 80))/binary, 7:64, 1:2, 90:14, (binary:copy(<<4>>, 90))/binary>>,
+    Plaintext =
+        <<1:2, 70:14, Secret/binary, 1, 1:2, 70:14, Secret/binary, 1:2, (byte_size(Psks)):14,
+            Psks/binary>>,
+    {ok, #{
+        joiner_secret := Joiner,
+        path_secret := <<Path/binary>>,
+        psks := [{external, External, Nonce}, {resumption, application, Group, 7, Resumed}]
+    }} = fuin_decode:group_secrets(Plaintext),
+    ?assertEqual(
+        [70, 70, 100, 70, 80, 90],
+        [binary:referenced_byte_size(B) || B <- [Joiner, Path, External, Nonce, Group, Resumed]]
+    ),
+    ?assertEqual(Id, External),
+    ?assertEqual(Secret, Joiner),
+    {ok, #{path_secret := undefined}} = fuin_decode:group_secrets(
+        <<1:2, 70:14, Secret/binary, 0, 0>>
+    ).
+
 ratchet_tree_test_() ->
     Leaf = <<0, 0, 1:16, 0, 0, 0, 0, 0, 0, 2, 0, 0>>,
     Parent = <<1, "k", 1, "h", 8, 1:32, 3:32>>,
@@ -400,6 +431,18 @@ ratchet_tree_test_() ->
                 }}
             ]},
             fuin_decode:ratchet_tree(<<(byte_size(Nodes)), Nodes/binary>>)
+        ),
+        ?_assertMatch(
+            {ok, [{parent, #{unmerged_leaves := []}}]},
+            fuin_decode:ratchet_tree(<<5, 1, 2, 0, 0, 0>>)
+        ),
+        ?_assertEqual(
+            {error, malformed},
+            fuin_decode:ratchet_tree(<<13, 1, 2, 0, 0, 8, 3:32, 1:32>>)
+        ),
+        ?_assertEqual(
+            {error, malformed},
+            fuin_decode:ratchet_tree(<<13, 1, 2, 0, 0, 8, 3:32, 3:32>>)
         ),
         ?_assertEqual({ok, []}, fuin_decode:ratchet_tree(<<0>>)),
         ?_assertEqual({ok, [undefined, undefined]}, fuin_decode:ratchet_tree(<<2, 0, 0>>)),
