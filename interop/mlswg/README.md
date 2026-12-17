@@ -45,7 +45,8 @@ clients in every way: 2208 runs, 2028 of them with both in the group.
 
 Suites 4 to 7 through the harness against another implementation: OpenMLS's
 client has suites 1 to 3. A run in which no member is fuin is OpenMLS against
-itself. It is reported and does not fail the run.
+itself. A failure there is printed as not fuin's, and fails the run all the
+same.
 
 ## Containment
 
@@ -58,12 +59,13 @@ is Rust code and its own.
 - The runner is built in a container. Its Go modules are checked against
   `go.sum`. Two faults in how it pairs clients are fixed there, see ADR 0004.
 - OpenMLS is built in a container from the commit `peers/Dockerfile.openmls`
-  names, with `cargo build --locked`.
+  names. Its crates are fetched against `Cargo.lock` and compiled with no
+  network, since compiling runs their code.
 - Each runs with a read-only root, no capabilities, limits on memory and
   processes, and a network that holds the containers of the run and has no
   way out.
 - The host gives it the scenarios read-only. It reads what the runner prints,
-  up to 64 MB, as JSON. On a failure it shows the logs of both containers
+  up to 64 MB, as JSON. On a failure it shows the logs of the containers
   with everything but printable ASCII taken out. It reads no file a container
   can write.
 - The images are pinned by digest.

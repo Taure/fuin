@@ -28,8 +28,8 @@ esac
 
 # The runner is the working group's code and what it pulls in, and the other
 # implementation is its own. Each runs with no way out but a network that
-# holds the three of them and nothing else, and no file of the host that it
-# can write. What the runner prints is kept to 64 MB, read as JSON, and shown
+# holds the containers of the run and nothing else, and no file of the host
+# that it can write. What the runner prints is kept to 64 MB, read as JSON, and shown
 # with everything but printable ASCII taken out.
 sandbox=(
     --network "$tag" --read-only
@@ -55,12 +55,15 @@ mkdir -p "$here/_checkouts"
 ln -sfn ../../.. "$here/_checkouts/fuin"
 (cd "$here" && rebar3 compile)
 
-# The only container step with network access: the Go modules are checked
-# against go.sum, the two code generators against the Go checksum database.
+# Built with network access: the Go modules are checked against go.sum, the
+# two code generators against the Go checksum database. No code of theirs
+# runs in the build.
 docker build --quiet -f "$here/Dockerfile.runner" -t "$runner" "$here" >/dev/null
 
 # The other implementation is built in a container too, from a commit its
-# Dockerfile names, with nothing of the host in the build.
+# Dockerfile names, with no file of the host in the build. Its sources are
+# fetched with network access and compiled without, since compiling runs code
+# of every crate it depends on.
 if [ -n "$peer" ]; then
     image="fuin-mlswg-$peer:$(sha256sum "$here/peers/Dockerfile.$peer" | cut -c1-12)"
     docker build --quiet -f "$here/peers/Dockerfile.$peer" -t "$image" "$here/peers" >/dev/null
@@ -98,6 +101,12 @@ fi
 if [ -n "$peer" ]; then
     docker run -d --name "$tag-peer" --network-alias "$peer" "${sandbox[@]}" --init "$image" \
         >/dev/null
+    sleep 1
+    if [ "$(docker inspect -f '{{.State.Running}}' "$tag-peer" 2>/dev/null)" != true ]; then
+        echo "$peer did not start"
+        docker logs "$tag-peer" 2>&1 | tail -c 20000 | shown
+        exit 1
+    fi
 fi
 
 failed=0
@@ -123,15 +132,21 @@ for suite in "${suites[@]}"; do
         else
             echo "$run: FAILED (runner $code, check $checked)"
             head -n 100 <<<"$summary" | shown
-            tail -n 50 "$out/$run.log" | shown
+            tail -c 20000 "$out/$run.log" | shown
             failed=1
+        fi
+        # The runner waits for a client for as long as it is let. One that
+        # has gone would cost every run left its full time.
+        if [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
+            echo "the runner ran out of time, the runs left are not made"
+            break 2
         fi
     done
 done
 if [ "$failed" -ne 0 ]; then
-    docker logs "$tag-fuin" 2>&1 | tail -n 50 | shown
+    docker logs "$tag-fuin" 2>&1 | tail -c 20000 | shown
     if [ -n "$peer" ]; then
-        docker logs "$tag-peer" 2>&1 | tail -n 50 | shown
+        docker logs "$tag-peer" 2>&1 | tail -c 20000 | shown
     fi
 fi
 exit "$failed"

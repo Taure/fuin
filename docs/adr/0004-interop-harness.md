@@ -42,7 +42,8 @@ the runner and the scenarios.
    the one in that repository does not build as it stands.
 4. **The runner is someone else's code and runs like it.** It is built in a
    container from a Go image pinned by digest, and runs with a read-only
-   root, no capabilities, and a network that holds fuin and has no way out.
+   root, no capabilities, and a network that holds the containers of the run
+   and has no way out.
    fuin runs beside it in the same kind of container. The host gives the
    runner its scenarios read-only. It reads what the runner prints, up to
    64 MB, as JSON. On a failure it shows what the runner and fuin logged,
@@ -82,13 +83,18 @@ the runner and the scenarios.
 
 9. **Another implementation is a container of its own.** `run.sh openmls`
    builds OpenMLS's interop client from a commit that
-   `peers/Dockerfile.openmls` names, with nothing of the host in the build,
-   and runs it like the runner: read-only root, no capabilities, the same
-   sealed network. The runner then hands the members of each scenario to the
-   two clients in every way, on the suites the other one has. A run is ours
-   unless no member in it is fuin, and ours must pass. The check knows from
-   the scenario how many runs there must be and how many of them must have
-   both clients, so a runner that paired nothing does not pass.
+   `peers/Dockerfile.openmls` names, with no file of the host in the build.
+   Compiling it runs code of every crate it depends on, so its sources are
+   fetched with network access and compiled without. It runs like the
+   runner: read-only root, no capabilities, the same sealed network. The
+   runner then hands the members of each scenario to the two clients in
+   every way, on the suites the other one has. The check knows from the
+   scenario how many runs there must be, that no two of them may be the
+   same, and how many must have both clients, so a runner that paired
+   nothing, or lost pairings, does not pass. It is a module of the client,
+   `fuin_harness_runs`, with tests. A run counts as someone else's only when
+   every member is named and none is fuin. Its failure is told apart in what
+   is printed, and fails the run all the same, since the runner says so.
 10. **Two faults of the runner are fixed where it is built.** Given more than
     one client it loses pairings for scenarios of four members or more, and
     it looks a client up by its place among those that support a suite. Each

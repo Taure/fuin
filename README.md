@@ -7,8 +7,8 @@ Messaging Layer Security ([RFC 9420](https://www.rfc-editor.org/rfc/rfc9420)) in
 Pre-alpha. It passes the working group's test vectors for all seven cipher
 suites, and it exchanges messages with ts-mls on all seven, with ts-mls's
 ECDSA keys rewritten for three of them. Through the working group's interop
-harness it interoperates with OpenMLS on the three suites OpenMLS's client
-has. It has not been audited. Do not protect real traffic with it.
+harness it passes 14 of 16 scenarios with OpenMLS, on the three suites
+OpenMLS's client has. It has not been audited. Do not protect real traffic with it.
 
 ## Use
 

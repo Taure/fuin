@@ -15,7 +15,9 @@ RUN sed -i \
         -e 's/p\.clients\[combo\[i\]\]/p.clients[clients[combo[i]]]/' \
         interop/test-runner/main.go \
     && grep -qF 'append(append([]int(nil), tuple...), v)' interop/test-runner/main.go \
-    && grep -qF 'p.clients[clients[combo[i]]]' interop/test-runner/main.go
+    && grep -qF 'p.clients[clients[combo[i]]]' interop/test-runner/main.go \
+    && ! grep -qF 'append(tuple, v))' interop/test-runner/main.go \
+    && ! grep -qF 'p.clients[combo[i]]' interop/test-runner/main.go
 RUN protoc --go_out=interop/proto --go_opt=paths=source_relative \
         --go-grpc_out=interop/proto --go-grpc_opt=paths=source_relative \
         -I interop/proto mls_client.proto
