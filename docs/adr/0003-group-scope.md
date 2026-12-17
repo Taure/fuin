@@ -30,10 +30,15 @@ member does not follow is one that member will break.
    is none from before the newest of the current members came in: that member
    does not hold the secret and would be left behind by a commit that names
    it. Every member refuses such a commit, and not only the one who cannot
-   follow it, so the group stays in one piece. For the same reason a commit
-   made here does not both add a member and name a resumption PSK: the Add
-   is taken and the PSK is left out. One that is received is taken, since the
-   members can follow it.
+   follow it, so the group stays in one piece. The newest member is counted
+   before the commit is applied, so a commit that removes that member and
+   names a PSK from before it came is refused too, though everyone who stays
+   could follow it: stricter than RFC 9420, and a thing to loosen if another
+   implementation is found to send it. For the same reason a commit made
+   here does not both add a member and name a resumption PSK: the Add is
+   taken and a PSK that waits is left out, a caller who names the PSK itself
+   gets no Add that waits, and one who names both gets `psk`. One that is
+   received is taken, since the members can follow it.
 2. **Extensions.** The group context may hold the two extensions RFC 9420
    defines for it. `required_capabilities` is parsed and enforced on every
    leaf. `external_senders` may be there and has no effect: see 3. Any other
