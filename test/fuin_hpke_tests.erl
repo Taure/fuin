@@ -285,3 +285,137 @@ vectors() ->
                 ~"170f8beddfe949b75ef9c387e201baf4132fa7374593dfafa90768788b7b2b200aafcc6d80ea4c795a7c5b841a"
         }
     ].
+
+valid_test_() ->
+    [
+        begin
+            {ok, Suite} = fuin_suite:find(Id),
+            {Public, _} = fuin_hpke:derive_key_pair(Suite, crypto:strong_rand_bytes(64)),
+            Size = byte_size(Public),
+            [
+                ?_assert(fuin_hpke:valid(Suite, Public)),
+                ?_assertNot(fuin_hpke:valid(Suite, <<>>)),
+                ?_assertNot(fuin_hpke:valid(Suite, binary:part(Public, 0, Size - 1))),
+                ?_assertNot(fuin_hpke:valid(Suite, <<Public/binary, 0>>)),
+                ?_assertNot(fuin_hpke:valid(Suite, binary:copy(<<0>>, Size))),
+                ?_assertNot(fuin_hpke:valid(Suite, binary:copy(<<255>>, Size))),
+                ?_assertNot(fuin_hpke:valid(Suite, not_a_key)),
+                ?_assertNot(fuin_hpke:valid(Suite, [Public]))
+            ]
+        end
+     || Id <- lists:seq(1, 7)
+    ].
+
+%% What `valid/2` says without a scalar multiplication is what `crypto` says
+%% with one.
+agrees_test_() ->
+    [
+        begin
+            {ok, Suite} = fuin_suite:find(Id),
+            {Public, _} = fuin_hpke:derive_key_pair(Suite, crypto:strong_rand_bytes(64)),
+            Size = byte_size(Public),
+            [
+                ?_assertEqual(sealable(Suite, Key), fuin_hpke:valid(Suite, Key))
+             || Key <-
+                    [Public, binary:copy(<<0>>, Size), <<4, 0:((Size - 1) * 8)>>] ++
+                        [flipped(Public, Bit) || Bit <- lists:seq(0, Size * 8 - 9, 37)] ++
+                        [crypto:strong_rand_bytes(Size) || _ <- lists:seq(1, 20)] ++
+                        [
+                            <<4, (crypto:strong_rand_bytes(Size - 1))/binary>>
+                         || _ <- lists:seq(1, 20)
+                        ]
+            ]
+        end
+     || Id <- [2, 5, 7]
+    ].
+
+sealable(Suite, Key) ->
+    case fuin_hpke:seal(Suite, Key, ~"info", ~"aad", ~"plaintext") of
+        {ok, _, _} -> true;
+        {error, invalid_key} -> false
+    end.
+
+flipped(Binary, Bit) ->
+    <<Before:Bit/bitstring, Value:1, After/bitstring>> = Binary,
+    <<Before/bitstring, (1 - Value):1, After/bitstring>>.
+
+off_curve_test_() ->
+    [
+        begin
+            {ok, Suite} = fuin_suite:find(Id),
+            {<<4, Point/binary>>, _} = fuin_hpke:derive_key_pair(Suite, ~"seed"),
+            Size = byte_size(Point),
+            <<X:(Size div 2)/binary, Y:(Size div 2)/binary>> = Point,
+            Prime = prime(Curve),
+            Lifted = <<(binary:decode_unsigned(X) + Prime):(Size * 4)>>,
+            [
+                ?_assertNot(fuin_hpke:valid(Suite, <<4, 0:(Size * 8)>>)),
+                ?_assertNot(fuin_hpke:valid(Suite, <<4, Y/binary, X/binary>>)),
+                ?_assertNot(fuin_hpke:valid(Suite, <<2, X/binary>>)),
+                ?_assertNot(fuin_hpke:valid(Suite, <<3, Point/binary>>)),
+                ?_assertNot(fuin_hpke:valid(Suite, <<4, Lifted/binary, Y/binary>>)),
+                ?_assertNot(sealable(Suite, <<4, Lifted/binary, Y/binary>>))
+            ]
+        end
+     || {Id, Curve} <- [{2, secp256r1}, {5, secp521r1}, {7, secp384r1}]
+    ].
+
+prime(secp256r1) -> (1 bsl 256) - (1 bsl 224) + (1 bsl 192) + (1 bsl 96) - 1;
+prime(secp384r1) -> (1 bsl 384) - (1 bsl 128) - (1 bsl 96) + (1 bsl 32) - 1;
+prime(secp521r1) -> (1 bsl 521) - 1.
+
+%% RFC 7748 reads a coordinate modulo the prime, and X25519 drops the top bit
+%% as well. Every other way to write a point is refused, and so is a point of
+%% small order: `crypto` gives no shared secret for one.
+aliased_test_() ->
+    {ok, X25519} = fuin_suite:find(1),
+    {ok, X448} = fuin_suite:find(4),
+    P25519 = (1 bsl 255) - 19,
+    P448 = (1 bsl 448) - (1 bsl 224) - 1,
+    {<<Low:31/binary, High>> = Public, _} = fuin_hpke:derive_key_pair(X25519, ~"seed"),
+    Small25519 = [
+        0,
+        1,
+        325606250916557431795983626356110631294008115727848805560023387167927233504,
+        39382357235489614581723060781553021112529911719440698176882885853963445705823,
+        P25519 - 1
+    ],
+    Small448 = [0, 1, P448 - 1],
+    [
+        ?_assert(fuin_hpke:valid(X25519, Public)),
+        ?_assertNot(fuin_hpke:valid(X25519, <<Low/binary, (High bor 16#80)>>)),
+        ?_assertNot(fuin_hpke:valid(X25519, <<(P25519 + 9):256/little>>)),
+        ?_assertNot(fuin_hpke:valid(X25519, <<P25519:256/little>>)),
+        ?_assertNot(fuin_hpke:valid(X448, <<(P448 + 5):448/little>>)),
+        ?_assertNot(fuin_hpke:valid(X448, <<P448:448/little>>))
+    ] ++
+        [
+            [
+                ?_assertNot(fuin_hpke:valid(X25519, <<U:256/little>>)),
+                ?_assertNot(sealable(X25519, <<U:256/little>>))
+            ]
+         || U <- Small25519
+        ] ++
+        [
+            [
+                ?_assertNot(fuin_hpke:valid(X448, <<U:448/little>>)),
+                ?_assertNot(sealable(X448, <<U:448/little>>))
+            ]
+         || U <- Small448
+        ] ++
+        [
+            [
+                ?_assert(fuin_hpke:valid(X25519, <<U:256/little>>)),
+                ?_assert(sealable(X25519, <<U:256/little>>))
+            ]
+         || U <-
+                [2, 3, 9, P25519 - 2, P25519 - 3] ++
+                    [N + 1 || N <- Small25519, N > 1, N < P25519 - 1]
+        ] ++
+        [
+            [
+                ?_assert(fuin_hpke:valid(X448, <<U:448/little>>)),
+                ?_assert(sealable(X448, <<U:448/little>>))
+            ]
+         || U <- [2, 3, 5, P448 - 2, P448 - 3]
+        ].

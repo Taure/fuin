@@ -7,9 +7,16 @@ checked before it is used: a public key of the wrong size or form is refused,
 and so is an all-zero shared secret (RFC 9180 section 7.1.4).
 """.
 
--export([derive_key_pair/2, public/2, seal/5, open/6]).
+-export([derive_key_pair/2, public/2, valid/2, seal/5, open/6]).
 
 -export_type([key_pair/0]).
+
+-define(P25519, ((1 bsl 255) - 19)).
+-define(P448, ((1 bsl 448) - (1 bsl 224) - 1)).
+-define(ORDER_8, 325606250916557431795983626356110631294008115727848805560023387167927233504).
+-define(ORDER_8_TOO,
+    39382357235489614581723060781553021112529911719440698176882885853963445705823
+).
 
 -type key_pair() :: {Public :: binary(), Private :: binary()}.
 -spec derive_key_pair(fuin_suite:t(), binary()) -> key_pair().
@@ -23,6 +30,58 @@ derive_key_pair(Suite, Ikm) ->
 -spec public(fuin_suite:t(), binary()) -> binary().
 public(Suite, Private) ->
     public_key(kem(Suite), Private).
+
+-doc """
+Whether a public key can be encrypted to: the size and encoding the suite
+names and a point that gives a shared secret. `seal/5` does not fail for a key
+that passes. It costs no scalar multiplication, so a whole tree of keys can be
+checked.
+
+For X25519 and X448 only the smallest encoding of a point passes. RFC 7748
+reads a coordinate modulo the prime, so a point has more than one, and a key
+could otherwise be in a group twice.
+""".
+-spec valid(fuin_suite:t(), term()) -> boolean().
+valid(Suite, Public) ->
+    is_binary(Public) andalso sound(kem(Suite), Public).
+
+%% The points left out for X25519 and X448 are the ones of small order, on the
+%% curve and on its twist: every private key takes them to zero.
+sound(x25519, <<U:256/little>>) ->
+    U > 1 andalso U < ?P25519 - 1 andalso U =/= ?ORDER_8 andalso U =/= ?ORDER_8_TOO;
+sound(x448, <<U:448/little>>) ->
+    U > 1 andalso U < ?P448 - 1;
+sound(Kem, <<4, Point/binary>>) when Kem =:= p256; Kem =:= p384; Kem =:= p521 ->
+    Size = (npk(Kem) - 1) div 2,
+    case Point of
+        <<X:Size/unit:8, Y:Size/unit:8>> -> on_curve(Kem, X, Y);
+        _ -> false
+    end;
+sound(_, _) ->
+    false.
+
+%% SP 800-56A partial validation, which RFC 9180 section 7.1.4 asks for. These
+%% curves have cofactor one, so a point on the curve is a point of full order.
+on_curve(Kem, X, Y) ->
+    {Prime, B} = weierstrass(Kem),
+    X < Prime andalso Y < Prime andalso (Y * Y - (X * X * X - 3 * X + B)) rem Prime =:= 0.
+
+%% The prime and the constant term of y^2 = x^3 - 3x + b, FIPS 186-4 D.1.2.
+weierstrass(p256) ->
+    {
+        (1 bsl 256) - (1 bsl 224) + (1 bsl 192) + (1 bsl 96) - 1,
+        16#5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+    };
+weierstrass(p384) ->
+    {
+        (1 bsl 384) - (1 bsl 128) - (1 bsl 96) + (1 bsl 32) - 1,
+        16#B3312FA7E23EE7E4988E056BE3F82D19181D9C6EFE8141120314088F5013875AC656398D8A2ED19D2A85C8EDD3EC2AEF
+    };
+weierstrass(p521) ->
+    {
+        (1 bsl 521) - 1,
+        16#51953EB9618E1C9A1F929A21A0B68540EEA2DA725B99B315F3B8B489918EF109E156193951EC7E937B1652C0BD3BB1BF073573DF883D2C34F1EF451FD46B503F00
+    }.
 
 public_key(Kem, Private) ->
     try usable(Kem, Private) andalso crypto:generate_key(ecdh, curve(Kem), Private) of
