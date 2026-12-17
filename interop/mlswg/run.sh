@@ -20,8 +20,12 @@ case $peer in
         clients=(-client fuin:50051 -client openmls:50051)
         suites=(1 2 3)
         ;;
+    mls-rs)
+        clients=(-client fuin:50051 -client mls-rs:50051)
+        suites=(1 2 3 4 5 6 7)
+        ;;
     *)
-        echo "usage: run.sh [openmls]" >&2
+        echo "usage: run.sh [openmls | mls-rs]" >&2
         exit 2
         ;;
 esac
@@ -65,7 +69,7 @@ docker build --quiet -f "$here/Dockerfile.runner" -t "$runner" "$here" >/dev/nul
 # fetched with network access and compiled without, since compiling runs code
 # of every crate it depends on.
 if [ -n "$peer" ]; then
-    image="fuin-mlswg-$peer:$(sha256sum "$here/peers/Dockerfile.$peer" | cut -c1-12)"
+    image="fuin-mlswg-$peer:$(cat "$here/peers"/*"$peer"* | sha256sum | cut -c1-12)"
     docker build --quiet -f "$here/peers/Dockerfile.$peer" -t "$image" "$here/peers" >/dev/null
 fi
 
