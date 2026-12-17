@@ -115,9 +115,8 @@ Someone outside who has the GroupInfo can make a member do the work of a
 commit before the confirmation tag fails: one signature, and a walk of the
 tree. A member can do the same today. `max_leaves` bounds it.
 
-`deep_random` is still not fetched. It has nothing left that fuin refuses,
-but the runner hands its 650 members to clients at random, and the check of
-the runs counts every way to hand them out.
+`deep_random` has nothing left that fuin refuses. It runs the one way the
+runner draws: [ADR 0004](0004-interop-harness.md), point 11.
 
 Proposals from outside the group, ReInit, branching and X.509 credentials
 are refused as before.

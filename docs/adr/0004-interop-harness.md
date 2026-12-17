@@ -57,8 +57,6 @@ the runner and the scenarios.
    and proposals from outside the group, as
    [ADR 0003](0003-group-scope.md) lists them. The scenario files that need
    one of these are not fetched: `branch`, `external_proposals` and `reinit`.
-   Nor is `deep_random`: the runner hands its 650 members to clients at
-   random, and point 9 counts every way to hand them out.
 6. **No scenario of a file that is fetched is left out.** Two script what
    fuin refuses to do. `scenarios.escript` names them, with the members who
    do it, and they run from a file of their own. A run of one must end with
@@ -110,12 +108,24 @@ the runner and the scenarios.
     it looks a client up by its place among those that support a suite. Each
     is one line, changed with `sed` in `Dockerfile.runner`, and the build
     fails if the line is not there to change.
+11. **One scenario runs one way.** `deep_random` has 841 members, and every
+    way to hand them to two clients is more runs than there is time for. The
+    runner has a mode for it, `-random`: it draws one way for each suite and
+    each handshake. `run.sh` runs the file that way and no other, and the
+    check then asks for two runs a suite, each with both clients in the
+    group when there are two. One more line of the runner is changed where
+    it is built: in that mode it keeps no record of the calls it made. It
+    prints the record with the results, some 50 MB a run, and holds all of
+    them until the end, which is past both the 64 MB the host reads and the
+    memory the container gets. The draw is the runner's and it takes no
+    seed, so two runs of `run.sh` do not hand the members out alike, and a
+    failure may not come back. The result names who got which member.
 
 ## Consequences
 
 fuin passes 19 of the working group's 21 scenarios in `welcome_join`,
-`application`, `commit` and `external_join`, and one scenario of our own. In
-the other two it refuses a part.
+`application`, `commit` and `external_join`, the one in `deep_random`, and
+one scenario of our own. In the other two it refuses a part.
 
 - Against itself: on seven suites, with the handshake in the open and
   encrypted. 280 runs pass, and 28 of the other two end with the refusal.
@@ -129,6 +139,10 @@ the other two it refuses a part.
   scenarios and our own, 5824 runs, 5264 of them with both implementations
   in the group, and every one passes. Of the other two, 1792 runs: 672 pass
   and 1120 end with the refusal.
+
+`deep_random` passes the one way the runner draws: 14 runs against itself, 6
+with OpenMLS and 14 with mls-rs, about half the members fuin in each of the
+last two. They are not in the counts above.
 
 That is live interop through the working group's harness, with two other
 implementations, on every suite with one of them. It is what stage 9 of
