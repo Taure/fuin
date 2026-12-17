@@ -1316,6 +1316,12 @@ unsent_test_() ->
             ),
             ?_assertMatch({ok, _, _}, fuin_group:propose(A, {add, KeyPackage}, #{now => 5})),
             ?_assertEqual(
+                {error, malformed},
+                fuin_group:commit(A, #{
+                    proposals => [{remove, 1}, {extensions, [{5, <<>>}, {5, <<>>}]}]
+                })
+            ),
+            ?_assertEqual(
                 {error, extensions},
                 fuin_group:create(Suite, ~"g", KeyPackage, Mine, #{
                     extensions => [{5, <<>>}, {5, <<>>}]
@@ -1483,3 +1489,127 @@ twice_test_() ->
             ?_assertMatch({ok, _, _}, fuin_group:commit(B, #{proposals => [{add, KeyPackage}]}))
         ]}
     ].
+
+%% A commit leaves out exactly the waiting proposals that cannot go in, and
+%% takes the rest.
+sifted_test_() ->
+    {Suite, Alone} = created(1, #{max_leaves => 4}),
+    Three = #{~"b" := B, ~"c" := C} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    #{
+        context := #{group_id := GroupId},
+        tree := Tree,
+        signature_key := Private
+    } = groups_inside(C),
+    {ok, #{encryption_key := Held}} = fuin_tree:member(Tree, 1),
+    {ok, #{signature_key := Public} = Current} = fuin_tree:member(Tree, 2),
+    {Fresh, _} = fuin_hpke:derive_key_pair(Suite, crypto:strong_rand_bytes(fuin_suite:nh(Suite))),
+    Update = fun(Leaf) ->
+        Signed = fuin_leaf_node:sign(Suite, Private, Leaf#{source := update}, {GroupId, 2}),
+        {forged, forged(C, {proposal, {update, Signed}})}
+    end,
+    Claiming = Update(Current#{encryption_key := Fresh, extensions := [{16#F000, <<>>}]}),
+    Taken = Update(Current#{encryption_key := Held}),
+    {_, Stranger} = fuin_suite:key_pair(Suite),
+    {Unsigned, _} = fuin_key_package:new(
+        Suite, {element(1, fuin_suite:key_pair(Suite)), Stranger}, ~"x", {0, 1 bsl 40}
+    ),
+    {Again, _} = fuin_key_package:new(Suite, {Public, Private}, ~"c", {0, 1 bsl 40}),
+    {Short, _} = fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"s", {0, 100}),
+    {Fourth, _} = member(Suite, ~"d"),
+    {Fifth, _} = member(Suite, ~"e"),
+    Unknown = fuin_encode:required_capabilities(#{
+        extensions => [16#F000], proposals => [], credentials => []
+    }),
+    Known = #{psks => #{~"id" => ~"a pre-shared key"}},
+    {Wide, Lone} = created(1, #{max_leaves => 8}),
+    Two = joined(Wide, Lone, ~"a", [~"b"], #{}),
+    Many = [{add, element(1, member(Wide, <<"n", N>>))} || N <- lists:seq($1, $7)],
+    [
+        {Title, ?_test(sifted(Groups, Marked, Opts))}
+     || {Title, Groups, Marked, Opts} <- [
+            {"extensions a member cannot live with", Three,
+                [{{~"b", {extensions, [{3, Unknown}]}}, go}, {{~"c", {add, Fourth}}, stay}], #{}},
+            {"extensions of the one who commits", Three,
+                [{{~"b", {psk, ~"unknown"}}, go}, {{~"c", update}, stay}], #{
+                    proposals => [{extensions, [{5, <<>>}]}]
+                }},
+            {"an Update that claims more than its capabilities", Three,
+                [{Claiming, go}, {{~"b", {add, Fourth}}, stay}], #{}},
+            {"an Update with the key of another leaf", Three,
+                [{Taken, go}, {{~"b", {add, Fourth}}, stay}], #{}},
+            {"a key package signed with the key of a member", Three,
+                [{{~"b", {add, Again}}, go}, {{~"c", {add, Fourth}}, stay}], #{}},
+            {"a key package that does not check", Three,
+                [
+                    {{forged, forged(B, {proposal, {add, Unsigned}})}, go},
+                    {{~"c", {add, Fourth}}, stay}
+                ],
+                #{}},
+            {"a key package that has run out", Three,
+                [{{~"b", {add, Short}}, go}, {{~"c", update}, stay}], #{now => 200}},
+            {"an Update of the one who commits", Three,
+                [{{~"a", update}, go}, {{~"b", {add, Fourth}}, stay}], #{}},
+            {"a PSK that is held beside one that is not", Three,
+                [{{~"b", {psk, ~"id"}}, stay}, {{~"c", {psk, ~"unknown"}}, go}], Known},
+            {"no room beside the member the one who commits adds", Three,
+                [{{~"b", {add, Fifth}}, go}, {{~"c", update}, stay}], #{
+                    proposals => [{add, Fourth}]
+                }},
+            {"as many new members as there is room for", Two,
+                [{{~"b", Add}, stay} || Add <- lists:droplast(Many)] ++
+                    [{{~"b", lists:last(Many)}, go}],
+                #{}}
+        ]
+    ].
+
+sifted(Groups0, Marked, Opts) ->
+    {Groups, Left} = marked(Groups0, Marked, []),
+    {ok, #{commit := Commit, dropped := Dropped}, Staged} = fuin_group:commit(
+        maps:get(~"a", Groups), Opts#{wire => public_message}
+    ),
+    ?assertEqual(lists:sort(Left), lists:sort(Dropped)),
+    {ok, Mine} = fuin_group:merge(Staged),
+    Others =
+        #{
+            Name => begin
+                {ok, {commit, 0}, Next} = fuin_group:handle(Group, wire(Commit), handling(Opts)),
+                Next
+            end
+         || Name := Group <- Groups, Name =/= ~"a"
+        },
+    agreed(Others#{~"a" => Mine}).
+
+marked(Groups, [], Left) ->
+    {Groups, Left};
+marked(Groups, [{Sent, Mark} | Rest], Left) ->
+    {Ref, Groups1} = told(Groups, Sent),
+    case Mark of
+        stay -> marked(Groups1, Rest, Left);
+        go -> marked(Groups1, Rest, [Ref | Left])
+    end.
+
+%% A proposal reaches everyone, and this is the reference they know it by.
+told(Groups, {forged, Message}) ->
+    Heard = #{Name => fuin_group:handle(Group, Message, #{}) || Name := Group <- Groups},
+    [Ref | _] = [Ref || _ := {ok, {proposal, _, Ref}, _} <- Heard],
+    {Ref, #{Name => Next || Name := {ok, _, Next} <- Heard}};
+told(Groups, {Who, Proposal}) ->
+    {ok, Message, Mine} = fuin_group:propose(maps:get(Who, Groups), Proposal, #{
+        wire => public_message
+    }),
+    {Ref, Others} = told(maps:remove(Who, Groups), {forged, wire(Message)}),
+    {Ref, Others#{Who => Mine}}.
+
+%% A member drops the private key of a node that a Remove blanks and the path
+%% of the commit does not fill again.
+blanked_test() ->
+    {Suite, Alone} = created(1, #{}),
+    Four = joined(Suite, Alone, ~"a", [~"b", ~"c", ~"d"], #{}),
+    {Pathed, undefined} = committed(Four, ~"c", #{path => true}),
+    ?assert(is_map_key(5, maps:get(keys, groups_inside(maps:get(~"d", Pathed))))),
+    {ok, #{commit := Commit}, _} = fuin_group:commit(maps:get(~"a", Pathed), #{
+        proposals => [{remove, 2}]
+    }),
+    {ok, {commit, 0}, D} = fuin_group:handle(maps:get(~"d", Pathed), wire(Commit), #{}),
+    ?assertNot(is_map_key(5, maps:get(keys, groups_inside(D)))),
+    keyed(D).
