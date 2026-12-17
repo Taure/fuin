@@ -127,8 +127,12 @@ committed(Groups, Who, Opts) ->
 
 %% `Who` adds new members, who join from the Welcome.
 joined(Suite, Groups, Who, Names, Opts) ->
-    New = #{Name => member(Suite, Name) || Name <- Names},
-    Adds = [{add, KeyPackage} || Name <- Names, {KeyPackage, _} <- [maps:get(Name, New)]],
+    welcomed(Groups, Who, [{Name, member(Suite, Name)} || Name <- Names], Opts).
+
+%% The same, for members who bring their key packages.
+welcomed(Groups, Who, Brought, Opts) ->
+    New = maps:from_list(Brought),
+    Adds = [{add, KeyPackage} || {_, {KeyPackage, _}} <- Brought],
     {Groups1, Welcome} = committed(Groups, Who, Opts#{proposals => Adds}),
     {welcome, Sealed} = wire(Welcome),
     Groups2 = maps:merge(
@@ -1195,23 +1199,42 @@ soak_test_() ->
             {integer_to_list(Id), fun() ->
                 _ = rand:seed(exsss, {Id, 2, 3}),
                 {Suite, Alone} = created(Id, #{}),
-                soaked(Suite, Alone, 1, Rounds)
+                soaked(Suite, plain, Alone, 1, Rounds)
             end}}
      || {Id, Rounds} <- [{1, 150}, {2, 20}, {3, 60}, {4, 30}, {5, 10}, {6, 30}, {7, 12}]
     ].
 
-soaked(_, _, _, 0) ->
+%% The same with both types of credential, and members who list one of them
+%% or both: what waits can be proposals that do not go together.
+blend_test_() ->
+    [
+        {timeout, 600,
+            {integer_to_list(Seed), fun() ->
+                _ = rand:seed(exsss, {Seed, 5, 8}),
+                {ok, Suite} = fuin_suite:find(1),
+                {KeyPackage, Private} = versed(Suite, ~"a"),
+                {ok, Group} = fuin_group:create(Suite, ~"group", KeyPackage, Private, #{}),
+                soaked(Suite, blend, #{~"a" => Group}, 1, 120)
+            end}}
+     || Seed <- [1, 2, 3]
+    ].
+
+soaked(_, _, _, _, 0) ->
     ok;
-soaked(Suite, Groups, Fresh, Left) ->
+soaked(Suite, Mode, Groups, Fresh, Left) ->
     Known = #{psks => #{~"id" => ~"a pre-shared key"}},
-    {Groups1, Offered, Fresh1} = offered(Suite, Groups, #{}, Fresh, rand:uniform(4) - 1),
+    {Groups1, Offered, Fresh1} = offered(Suite, Mode, Groups, #{}, Fresh, busy(Mode)),
     Who = pick(maps:keys(Groups1)),
-    {Inline, Offered1, Fresh2} = extra(Suite, Groups1, Who, Offered, Fresh1),
-    {ok, #{commit := Commit, welcome := Welcome}, Staged} = fuin_group:commit(
-        maps:get(Who, Groups1),
+    {Inline, Offered1, Fresh2} = extra(Suite, Mode, Groups1, Who, Offered, Fresh1),
+    Committer = maps:get(Who, Groups1),
+    Waiting = fuin_group:proposals(Committer),
+    {ok, #{commit := Commit, welcome := Welcome, dropped := Dropped}, Staged} = fuin_group:commit(
+        Committer,
         Known#{wire => format(), path => rand:uniform(2) =:= 1, proposals => Inline}
     ),
+    spared(Waiting, Inline, fuin_group:me(Committer), Dropped, Welcome),
     {ok, Mine} = fuin_group:merge(Staged),
+    ?assertEqual(ok, fuin_leaf_node:typed([Leaf || {_, Leaf} <- fuin_group:members(Mine)])),
     Results = [
         {Name, fuin_group:handle(Group, wire(Commit), Known)}
      || Name := Group <- Groups1, Name =/= Who
@@ -1221,7 +1244,39 @@ soaked(Suite, Groups, Fresh, Left) ->
     Groups2 = maps:merge(Stayed#{Who => Mine}, entered(Welcome, Offered1, Known)),
     ?assertEqual(map_size(Groups2), length(fuin_group:members(Mine))),
     agreed(Groups2),
-    soaked(Suite, said(Groups2, pick(maps:keys(Groups2)), ~"soak"), Fresh2, Left - 1).
+    soaked(Suite, Mode, said(Groups2, pick(maps:keys(Groups2)), ~"soak"), Fresh2, Left - 1).
+
+%% A commit takes in a new member if an Add waits, and the last Update of
+%% every member it leaves in: a proposal that does not go with the others
+%% costs no more than itself. The Updates here all list what the leaf before
+%% them did, so none of them is the one that does not go.
+spared(Waiting, Inline, Me, Dropped, Welcome) ->
+    Adds = [Ref || {Ref, _, {add, _}} <- Waiting] ++ [inline || {add, _} <- Inline],
+    ?assertEqual(Adds =/= [], Welcome =/= undefined),
+    Removed = [Leaf || {_, _, {remove, Leaf}} <- Waiting] ++ [Leaf || {remove, Leaf} <- Inline],
+    Last = #{Sender => Ref || {Ref, Sender, {update, _}} <- Waiting},
+    ?assertEqual([], [
+        Ref
+     || Sender := Ref <- Last,
+        Sender =/= Me,
+        not lists:member(Sender, Removed),
+        lists:member(Ref, Dropped)
+    ]).
+
+%% A new member the group can take as it is: one who lists what its members
+%% hold, with a credential they all list.
+fresh(Suite, plain, _, Name) ->
+    member(Suite, Name);
+fresh(Suite, blend, Groups, Name) ->
+    [Any | _] = maps:keys(Groups),
+    Leaves = [Leaf || {_, Leaf} <- fuin_group:members(maps:get(Any, Groups))],
+    Narrow = [] =/= [Leaf || #{capabilities := #{credentials := [1]}} = Leaf <- Leaves],
+    Chained = [] =/= [Leaf || #{credential := {x509, _}} = Leaf <- Leaves],
+    case pick([plain || not Chained] ++ [chained || not Narrow] ++ [versed]) of
+        plain -> member(Suite, Name);
+        chained -> certified(Suite, Name, [basic, x509]);
+        versed -> versed(Suite, Name)
+    end.
 
 pick(List) ->
     lists:nth(rand:uniform(length(List)), List).
@@ -1229,20 +1284,49 @@ pick(List) ->
 format() ->
     pick([public_message, private_message]).
 
+%% How many proposals a round has and what each is. With both types of
+%% credential there are more of them, and more Adds, so that Adds that do not
+%% go together come to wait at the same time.
+busy(plain) -> rand:uniform(4) - 1;
+busy(blend) -> rand:uniform(5).
+
+chance(plain) -> rand:uniform(5);
+chance(blend) -> pick([1, 2, 3, 3, 3, 4, 5]).
+
+%% Whom to propose to remove. With both types of credential, one of those
+%% who keep the other type out, if there is one: a member who lists one type,
+%% or one with a certificate. So the group is often one that an Add of
+%% either type suits, and both come to wait.
+target(plain, Groups) ->
+    pick(maps:keys(Groups));
+target(blend, Groups) ->
+    case [Name || Name := Group <- Groups, odd(Group)] of
+        [] -> pick(maps:keys(Groups));
+        Odd -> pick(Odd)
+    end.
+
+odd(Group) ->
+    {_, Leaf} = lists:keyfind(fuin_group:me(Group), 1, fuin_group:members(Group)),
+    case Leaf of
+        #{credential := {x509, _}} -> true;
+        #{capabilities := #{credentials := [1]}} -> true;
+        #{} -> false
+    end.
+
 %% Some members propose something.
-offered(_, Groups, Offered, Fresh, 0) ->
+offered(_, _, Groups, Offered, Fresh, 0) ->
     {Groups, Offered, Fresh};
-offered(Suite, Groups, Offered, Fresh, Left) ->
+offered(Suite, Mode, Groups, Offered, Fresh, Left) ->
     Names = maps:keys(Groups),
     {Proposal, Offered1, Fresh1} =
-        case rand:uniform(5) of
+        case chance(Mode) of
             1 ->
                 {update, Offered, Fresh};
             2 ->
-                {{remove, fuin_group:me(maps:get(pick(Names), Groups))}, Offered, Fresh};
+                {{remove, fuin_group:me(maps:get(target(Mode, Groups), Groups))}, Offered, Fresh};
             3 when map_size(Groups) < 10 ->
                 Name = <<"n", (integer_to_binary(Fresh))/binary>>,
-                {KeyPackage, Private} = member(Suite, Name),
+                {KeyPackage, Private} = fresh(Suite, Mode, Groups, Name),
                 {{add, KeyPackage}, Offered#{Name => {KeyPackage, Private}}, Fresh + 1};
             4 ->
                 {{resumption, fuin_group:epoch(maps:get(pick(Names), Groups))}, Offered, Fresh};
@@ -1252,11 +1336,11 @@ offered(Suite, Groups, Offered, Fresh, Left) ->
     Proposed = proposed_by(Groups, pick(Names), Proposal, #{
         wire => format(), psks => #{~"id" => ~"a pre-shared key"}
     }),
-    offered(Suite, Proposed, Offered1, Fresh1, Left - 1).
+    offered(Suite, Mode, Proposed, Offered1, Fresh1, Left - 1).
 
 %% What the one who commits adds of its own: at most one new member and at
 %% most one removal.
-extra(Suite, Groups, Who, Offered, Fresh) ->
+extra(Suite, Mode, Groups, Who, Offered, Fresh) ->
     Others = [fuin_group:me(Group) || Name := Group <- Groups, Name =/= Who],
     Removal =
         case {rand:uniform(3), Others} of
@@ -1266,7 +1350,7 @@ extra(Suite, Groups, Who, Offered, Fresh) ->
     case rand:uniform(2) =:= 1 andalso map_size(Groups) < 10 of
         true ->
             Name = <<"n", (integer_to_binary(Fresh))/binary>>,
-            {KeyPackage, Private} = member(Suite, Name),
+            {KeyPackage, Private} = fresh(Suite, Mode, Groups, Name),
             {[{add, KeyPackage} | Removal], Offered#{Name => {KeyPackage, Private}}, Fresh + 1};
         false ->
             {Removal, Offered, Fresh}
@@ -2292,3 +2376,385 @@ freed_key_test() ->
     ),
     Addition = forged(B, {commit, #{proposals => [{proposal, {add, KeyPackage}}], path => Shared}}),
     ?assertEqual({error, duplicate_key}, fuin_group:handle(C, Addition, #{})).
+
+%% A member with a certificate chain for a credential, who lists the
+%% credential types given. The library opens no certificate, so any bytes do.
+certified(Suite, Name, Kinds) ->
+    fuin_key_package:new(
+        Suite,
+        fuin_suite:key_pair(Suite),
+        {x509, [<<"certificate of ", Name/binary>>, ~"its issuer"]},
+        {0, 1 bsl 40},
+        #{credentials => Kinds}
+    ).
+
+%% A member with a basic credential who can judge a certificate too.
+versed(Suite, Name) ->
+    fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), {basic, Name}, {0, 1 bsl 40}, #{
+        credentials => [basic, x509]
+    }).
+
+%% A group whose members all have X.509 credentials: they join, talk, commit,
+%% update, and one comes in from outside. For every suite.
+certified_test_() ->
+    [
+        {timeout, 120, {integer_to_list(Id), ?_test(chained(Id))}}
+     || Id <- lists:seq(1, 7)
+    ].
+
+chained(Id) ->
+    {ok, Suite} = fuin_suite:find(Id),
+    {First, FirstPrivate} = certified(Suite, ~"a", [x509]),
+    {ok, Group} = fuin_group:create(Suite, ~"group", First, FirstPrivate, #{}),
+    Three = welcomed(
+        #{~"a" => Group},
+        ~"a",
+        [{Name, certified(Suite, Name, [x509])} || Name <- [~"b", ~"c"]],
+        #{}
+    ),
+    ?assertEqual(
+        [
+            {0, {x509, [~"certificate of a", ~"its issuer"]}},
+            {1, {x509, [~"certificate of b", ~"its issuer"]}},
+            {2, {x509, [~"certificate of c", ~"its issuer"]}}
+        ],
+        [
+            {Leaf, Credential}
+         || {Leaf, #{credential := Credential}} <- fuin_group:members(maps:get(~"c", Three))
+        ]
+    ),
+    {Moved, undefined} = committed(chatted(Three), ~"b", #{}),
+    {Renewed, undefined} = committed(proposed_by(Moved, ~"c", update, #{}), ~"a", #{}),
+    {KeyPackage, Private} = certified(Suite, ~"d", [x509]),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(maps:get(~"b", Renewed), #{})),
+    {ok, Commit, D} = fuin_group:enter(GroupInfo, KeyPackage, Private, #{}),
+    ?assertMatch(
+        {ok, #{credential := {x509, [~"certificate of d", _]}}, undefined},
+        fuin_group:entering(wire(Commit))
+    ),
+    Four =
+        #{
+            Name => begin
+                {ok, {entered, 3, undefined}, Next} = fuin_group:handle(
+                    Each, wire(Commit), taking(#{})
+                ),
+                Next
+            end
+         || Name := Each <- Renewed
+        },
+    agreed(Four#{~"d" => D}),
+    chatted(Four#{~"d" => D}).
+
+%% Basic and X.509 credentials in one group, whose members all list both. No
+%% one comes in who does not list a type that is in use, or whose own type a
+%% member does not list.
+mixed_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {First, FirstPrivate} = versed(Suite, ~"a"),
+    {ok, Group} = fuin_group:create(Suite, ~"group", First, FirstPrivate, #{}),
+    #{~"a" := A, ~"b" := B} =
+        Two = welcomed(
+            #{~"a" => Group}, ~"a", [{~"b", certified(Suite, ~"b", [basic, x509])}], #{}
+        ),
+    chatted(Two),
+    {Plain, PlainPrivate} = member(Suite, ~"c"),
+    {Narrow, _} = certified(Suite, ~"d", [x509]),
+    Sent = fun(KeyPackage) ->
+        forged(A, {commit, #{proposals => [{proposal, {add, KeyPackage}}], path => undefined}})
+    end,
+    [
+        begin
+            ?assertEqual(
+                {error, credential}, fuin_group:commit(A, #{proposals => [{add, KeyPackage}]})
+            ),
+            ?assertEqual({error, credential}, fuin_group:propose(A, {add, KeyPackage}, #{})),
+            ?assertEqual({error, credential}, fuin_group:handle(B, Sent(KeyPackage), #{}))
+        end
+     || KeyPackage <- [Plain, Narrow]
+    ],
+    {Able, _} = versed(Suite, ~"e"),
+    ?assertEqual({error, confirmation_tag}, fuin_group:handle(B, Sent(Able), #{})),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(A, #{})),
+    ?assertEqual({error, credential}, fuin_group:enter(GroupInfo, Plain, PlainPrivate, #{})),
+    {#{~"a" := Left}, Welcome} = committed(#{~"a" => A}, ~"a", #{
+        proposals => [{remove, 1}, {add, Plain}]
+    }),
+    {welcome, Sealed} = wire(Welcome),
+    {ok, Joined} = fuin_group:join(Sealed, Plain, PlainPrivate, #{}),
+    agreed(#{~"a" => Left, ~"c" => Joined}),
+    {_, #{~"a" := Basic}} = created(1, #{}),
+    {Certified, CertifiedPrivate} = certified(Suite, ~"f", [basic, x509]),
+    ?assertEqual({error, credential}, fuin_group:commit(Basic, #{proposals => [{add, Certified}]})),
+    {group_info, Unversed} = wire(fuin_group:group_info(Basic, #{})),
+    ?assertEqual(
+        {error, credential}, fuin_group:enter(Unversed, Certified, CertifiedPrivate, #{})
+    ).
+
+%% A member may not stop listing a credential type that is in use, by the
+%% leaf of a path or by an Update.
+narrowed_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {First, FirstPrivate} = versed(Suite, ~"a"),
+    {ok, Group} = fuin_group:create(Suite, ~"group", First, FirstPrivate, #{}),
+    #{~"a" := A, ~"b" := B, ~"c" := C} = welcomed(
+        #{~"a" => Group},
+        ~"a",
+        [{~"b", certified(Suite, ~"b", [basic, x509])}, {~"c", versed(Suite, ~"c")}],
+        #{}
+    ),
+    #{
+        tree := Tree,
+        keys := Keys,
+        me := Me,
+        signature_key := SignatureKey,
+        context := #{epoch := Epoch} = Context
+    } = groups_inside(C),
+    {ok, #{capabilities := Capabilities} = Mine} = fuin_tree:member(Tree, Me),
+    Narrow = Mine#{capabilities := Capabilities#{credentials := [1]}},
+    Pathed = fun(Template) ->
+        #{path := Path} = fuin_treekem:encap(
+            Suite,
+            Tree,
+            Keys,
+            Me,
+            Template,
+            SignatureKey,
+            Context#{epoch := Epoch + 1, tree_hash := <<>>},
+            []
+        ),
+        forged(C, {commit, #{proposals => [], path => Path}})
+    end,
+    ?assertEqual({error, confirmation_tag}, fuin_group:handle(A, Pathed(Mine), #{})),
+    ?assertEqual({error, credential}, fuin_group:handle(A, Pathed(Narrow), #{})),
+    Updated = fun(Template) ->
+        {Fresh, _} = fuin_hpke:derive_key_pair(Suite, crypto:strong_rand_bytes(32)),
+        Leaf = fuin_leaf_node:sign(
+            Suite,
+            SignatureKey,
+            Template#{encryption_key := Fresh, source := update},
+            {~"group", Me}
+        ),
+        {ok, {proposal, Me, Ref}, Waiting} = fuin_group:handle(
+            B, forged(C, {proposal, {update, Leaf}}), #{}
+        ),
+        fuin_group:handle(
+            Waiting, forged(A, {commit, #{proposals => [{reference, Ref}], path => undefined}}), #{}
+        )
+    end,
+    ?assertEqual({error, path}, Updated(Mine)),
+    ?assertEqual({error, credential}, Updated(Narrow)).
+
+%% A member may change its credential and what it lists by the leaf of a
+%% path, if the group it leaves behind can judge it: the leaf it had before
+%% no longer counts.
+widened_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {First, FirstPrivate} = versed(Suite, ~"a"),
+    {ok, Group} = fuin_group:create(Suite, ~"group", First, FirstPrivate, #{}),
+    #{~"a" := A, ~"b" := B} = welcomed(
+        #{~"a" => Group}, ~"a", [{~"b", member(Suite, ~"b")}], #{}
+    ),
+    #{
+        tree := Tree,
+        keys := Keys,
+        me := Me,
+        signature_key := SignatureKey,
+        context := #{epoch := Epoch} = Context
+    } = groups_inside(B),
+    {ok, #{capabilities := Capabilities} = Mine} = fuin_tree:member(Tree, Me),
+    #{path := Path} = fuin_treekem:encap(
+        Suite,
+        Tree,
+        Keys,
+        Me,
+        Mine#{
+            credential := {x509, [~"certificate of b"]},
+            capabilities := Capabilities#{credentials := [1, 2]}
+        },
+        SignatureKey,
+        Context#{epoch := Epoch + 1, tree_hash := <<>>},
+        []
+    ),
+    ?assertEqual(
+        {error, confirmation_tag},
+        fuin_group:handle(A, forged(B, {commit, #{proposals => [], path => Path}}), #{})
+    ).
+
+%% A tree in which a member does not list the credential type of another is
+%% not one to join, from a Welcome or from a GroupInfo.
+unjudged_test() ->
+    {Suite, #{~"a" := A}} = created(1, #{}),
+    {Certified, CertifiedPrivate} = certified(Suite, ~"b", [basic, x509]),
+    #{tree := Tree, signature_key := SignatureKey} = groups_inside(A),
+    {1, Grown} = fuin_tree:add(Tree, maps:get(leaf_node, Certified), 0),
+    Carried = {2, fuin_encode:ratchet_tree(fuin_tree:to_nodes(Grown))},
+    TreeHash = fuin_tree:hash(Suite, Grown),
+    ?assertEqual(
+        {error, credential},
+        fuin_group:join(
+            made_up(
+                A,
+                Certified,
+                #{extensions => [Carried], context => #{tree_hash => TreeHash}},
+                undefined
+            ),
+            Certified,
+            CertifiedPrivate,
+            #{}
+        )
+    ),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(A, #{})),
+    #{extensions := [_, Pub], group_context := Context} = GroupInfo,
+    Forged = fuin_welcome:sign(Suite, SignatureKey, GroupInfo#{
+        group_context := Context#{tree_hash := TreeHash}, extensions := [Carried, Pub]
+    }),
+    {Other, OtherPrivate} = certified(Suite, ~"c", [basic, x509]),
+    ?assertEqual({error, credential}, fuin_group:enter(Forged, Other, OtherPrivate, #{})).
+
+%% A proposal that waits and would leave a member who does not list the
+%% credential type of another is left out of a commit made here, alone: the
+%% others that wait go in.
+passed_over_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {_, Alone} = created(1, #{}),
+    #{~"a" := A, ~"b" := B, ~"c" := C} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    {Honest, _} = member(Suite, ~"d"),
+    {Certified, _} = certified(Suite, ~"e", [basic, x509]),
+    {ok, Sent, _} = fuin_group:propose(B, {add, Honest}, #{}),
+    {ok, {proposal, 1, _}, Waiting} = fuin_group:handle(A, wire(Sent), #{}),
+    {ok, {proposal, 2, Ref}, Spoiled} = fuin_group:handle(
+        Waiting, forged(C, {proposal, {add, Certified}}), #{}
+    ),
+    {ok, #{welcome := Welcome, dropped := Dropped}, Staged} = fuin_group:commit(Spoiled, #{}),
+    ?assertMatch({welcome, _}, Welcome),
+    ?assertEqual([Ref], Dropped),
+    {ok, Grown} = fuin_group:merge(Staged),
+    ?assertEqual(
+        [~"a", ~"b", ~"c", ~"d"],
+        [Name || {_, #{credential := {basic, Name}}} <- fuin_group:members(Grown)]
+    ).
+
+%% The same for proposals that would each do alone and not together, for one
+%% that does not go with what the caller gives, and for an Update.
+apart_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {First, FirstPrivate} = versed(Suite, ~"a"),
+    {ok, Group} = fuin_group:create(Suite, ~"group", First, FirstPrivate, #{}),
+    #{~"a" := A, ~"b" := B, ~"c" := C} = welcomed(
+        #{~"a" => Group}, ~"a", [{~"b", versed(Suite, ~"b")}, {~"c", versed(Suite, ~"c")}], #{}
+    ),
+    {Plain, _} = member(Suite, ~"d"),
+    {Certified, _} = certified(Suite, ~"e", [basic, x509]),
+    {Other, _} = certified(Suite, ~"f", [basic, x509]),
+    {_, A1} = waited(A, B, {add, Certified}),
+    {Late, A2} = waited(A1, C, {add, Plain}),
+    {ok, #{dropped := Dropped}, Staged} = fuin_group:commit(A2, #{}),
+    ?assertEqual([Late], Dropped),
+    ?assertEqual([~"a", ~"b", ~"c", ~"certificate of e"], named(Staged)),
+    {Early, Spoiled} = waited(A, C, {add, Plain}),
+    {ok, Renewal, _} = fuin_group:propose(B, update, #{}),
+    {ok, {proposal, _, _}, A3} = fuin_group:handle(Spoiled, wire(Renewal), #{}),
+    {ok, #{dropped := Given}, Mine} = fuin_group:commit(A3, #{proposals => [{add, Other}]}),
+    ?assertEqual([Early], Given),
+    ?assertEqual([~"a", ~"b", ~"c", ~"certificate of f"], named(Mine)),
+    Narrow = listing(Suite, C, [1]),
+    {Add, A4} = waited(A, B, {add, Certified}),
+    {_, A5} = waited(A4, C, {update, Narrow}),
+    {ok, #{dropped := Narrowed}, Narrower} = fuin_group:commit(A5, #{}),
+    ?assertEqual([Add], Narrowed),
+    ?assertEqual([~"a", ~"b", ~"c"], named(Narrower)),
+    {Update, A6} = waited(A, C, {update, Narrow}),
+    {ok, #{dropped := Given1}, Wide} = fuin_group:commit(A6, #{proposals => [{add, Other}]}),
+    ?assertEqual([Update], Given1),
+    ?assertEqual([~"a", ~"b", ~"c", ~"certificate of f"], named(Wide)).
+
+%% What a proposal is held against is the group as the proposals before it
+%% leave it: without a member a Remove takes out, and with the leaf an Update
+%% brings in place of the one it had.
+cleared_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {First, FirstPrivate} = versed(Suite, ~"a"),
+    {ok, Group} = fuin_group:create(Suite, ~"group", First, FirstPrivate, #{}),
+    #{~"a" := A, ~"b" := B, ~"c" := C} = welcomed(
+        #{~"a" => Group}, ~"a", [{~"b", versed(Suite, ~"b")}, {~"c", member(Suite, ~"c")}], #{}
+    ),
+    {Plain, _} = member(Suite, ~"d"),
+    {Certified, _} = certified(Suite, ~"e", [basic, x509]),
+    {_, A1} = waited(A, B, {remove, fuin_group:me(C)}),
+    {_, A2} = waited(A1, B, {add, Certified}),
+    {Spoiled, A3} = waited(A2, B, {add, Plain}),
+    {ok, #{dropped := Dropped}, Without} = fuin_group:commit(A3, #{}),
+    ?assertEqual([Spoiled], Dropped),
+    ?assertEqual([~"a", ~"b", ~"certificate of e"], named(Without)),
+    {_, A4} = waited(A, C, {update, listing(Suite, C, [1, 2])}),
+    {_, A5} = waited(A4, B, {add, Certified}),
+    {Late, A6} = waited(A5, B, {add, Plain}),
+    {ok, #{dropped := Widened}, Wide} = fuin_group:commit(A6, #{}),
+    ?assertEqual([Late], Widened),
+    ?assertEqual([~"a", ~"b", ~"c", ~"certificate of e"], named(Wide)).
+
+%% A proposal as it comes from a member who does not hold to what
+%% `propose/3` allows, kept to wait.
+waited(Held, Sender, Proposal) ->
+    {ok, {proposal, _, Ref}, Next} = fuin_group:handle(
+        Held, forged(Sender, {proposal, Proposal}), #{}
+    ),
+    {Ref, Next}.
+
+%% The members after a commit made here: the name, or the first certificate.
+named(Staged) ->
+    {ok, Next} = fuin_group:merge(Staged),
+    [
+        case Credential of
+            {basic, Name} -> Name;
+            {x509, [Certificate | _]} -> Certificate
+        end
+     || {_, #{credential := Credential}} <- fuin_group:members(Next)
+    ].
+
+%% A leaf for an Update of a member, that lists the credential types given.
+listing(Suite, Group, Types) ->
+    #{signature_key := SignatureKey, me := Me, tree := Tree} = groups_inside(Group),
+    {ok, #{capabilities := Capabilities} = Held} = fuin_tree:member(Tree, Me),
+    {Fresh, _} = fuin_hpke:derive_key_pair(Suite, crypto:strong_rand_bytes(32)),
+    fuin_leaf_node:sign(
+        Suite,
+        SignatureKey,
+        Held#{
+            encryption_key := Fresh,
+            source := update,
+            capabilities := Capabilities#{credentials := Types}
+        },
+        {~"group", Me}
+    ).
+
+%% What waits can be read, and a commit leaves out what the caller names.
+set_aside_test() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A, ~"b" := B} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    ?assertEqual([], fuin_group:proposals(A)),
+    {Wanted, _} = member(Suite, ~"c"),
+    {Unwanted, _} = member(Suite, ~"d"),
+    {ok, First, B1} = fuin_group:propose(B, {add, Wanted}, #{}),
+    {ok, Second, _} = fuin_group:propose(B1, {add, Unwanted}, #{}),
+    {ok, {proposal, 1, Keep}, A1} = fuin_group:handle(A, wire(First), #{}),
+    {ok, {proposal, 1, Leave}, A2} = fuin_group:handle(A1, wire(Second), #{}),
+    ?assertEqual(
+        [{Keep, 1, {add, Wanted}}, {Leave, 1, {add, Unwanted}}], fuin_group:proposals(A2)
+    ),
+    {ok, #{dropped := Dropped}, Staged} = fuin_group:commit(A2, #{leave => [Leave, ~"no such"]}),
+    ?assertEqual([Leave], Dropped),
+    {ok, Next} = fuin_group:merge(Staged),
+    ?assertEqual(
+        [~"a", ~"b", ~"c"],
+        [Name || {_, #{credential := {basic, Name}}} <- fuin_group:members(Next)]
+    ),
+    ?assertEqual([], fuin_group:proposals(Next)),
+    {ok, #{dropped := All, welcome := Welcome}, _} = fuin_group:commit(A2, #{
+        leave => [Keep, Leave]
+    }),
+    ?assertEqual([Keep, Leave], All),
+    ?assertEqual(undefined, Welcome),
+    ?assertError(badarg, apply(fuin_group, commit, [A2, #{leave => [not_a_reference]}])),
+    ?assertError(badarg, apply(fuin_group, commit, [A2, #{leave => Leave}])),
+    ?assertError(badarg, apply(fuin_group, proposals, [not_a_group])).

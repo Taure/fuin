@@ -135,3 +135,54 @@ bare_test_() ->
             [Suite, Pair, ~"alice", {0, 1 bsl 64}]
         ]
     ].
+
+%% A key package with the credential given whole, and the types it lists.
+credential_test_() ->
+    Suite = suite(1),
+    Pair = fuin_suite:key_pair(Suite),
+    Chain = {x509, [~"certificate", ~"issuer"]},
+    New = fun(Credential, Opts) ->
+        {
+            #{leaf_node := #{credential := Held, capabilities := #{credentials := Listed}}} =
+                KeyPackage,
+            _
+        } =
+            fuin_key_package:new(Suite, Pair, Credential, {100, 200}, Opts),
+        ok = fuin_key_package:check(Suite, KeyPackage, fuin_leaf_node:no_rules()),
+        {ok, {key_package, KeyPackage}} = fuin_decode:message(
+            fuin_encode:message({key_package, KeyPackage})
+        ),
+        {Held, Listed}
+    end,
+    Wrong = fun(Credential, Opts) ->
+        ?_assertError(
+            badarg, apply(fuin_key_package, new, [Suite, Pair, Credential, {100, 200}, Opts])
+        )
+    end,
+    [
+        ?_assertEqual({Chain, [2]}, New(Chain, #{})),
+        ?_assertEqual({Chain, [1, 2]}, New(Chain, #{credentials => [x509, basic]})),
+        ?_assertEqual({{basic, ~"alice"}, [1]}, New({basic, ~"alice"}, #{})),
+        ?_assertEqual(
+            {{basic, ~"alice"}, [1, 2]},
+            New({basic, ~"alice"}, #{credentials => [basic, x509, basic]})
+        ),
+        Wrong(Chain, #{credentials => [basic]}),
+        Wrong({basic, ~"alice"}, #{credentials => [x509]}),
+        Wrong(Chain, #{credentials => []}),
+        Wrong(Chain, #{credentials => [x509, other]}),
+        Wrong(Chain, #{credentials => x509}),
+        Wrong(Chain, #{types => [x509]}),
+        ?_assertMatch({{x509, [_ | _]}, [2]}, New({x509, chain(16)}, #{})),
+        Wrong({x509, chain(17)}, #{}),
+        Wrong({x509, []}, #{}),
+        Wrong({x509, [<<>>]}, #{}),
+        Wrong({x509, [~"certificate", not_a_certificate]}, #{}),
+        Wrong({x509, ~"certificate"}, #{}),
+        Wrong({basic, alice}, #{}),
+        Wrong(~"alice", #{}),
+        Wrong(Chain, [])
+    ].
+
+chain(Count) ->
+    [~"one" || _ <- lists:seq(1, Count)].

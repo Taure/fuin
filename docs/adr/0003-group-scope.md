@@ -10,6 +10,8 @@ order and its "never in this library" list stand.
 newest member is the newest of those a commit leaves in.
 [ADR 0006](0006-external-commits.md) takes external commits and ExternalInit
 out of point 3, and its point 6 corrects the last of the Consequences.
+[ADR 0007](0007-x509-credentials.md) takes the X.509 credential out of
+point 3.
 
 ## Context
 

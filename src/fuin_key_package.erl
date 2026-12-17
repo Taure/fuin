@@ -8,9 +8,21 @@ see ADR 0002, and a function here that takes them fails with `badarg` and
 nothing else.
 """.
 
--export([new/4, check/3, ref/2]).
+-export([new/4, new/5, check/3, ref/2]).
 
--export_type([private/0]).
+-export_type([private/0, options/0]).
+
+-doc """
+`credentials`: the credential types the client can judge, which its leaf
+lists. Without it, the type of its own credential and no other. A group holds
+only members who list the type of every member.
+
+To list `x509` is to say the caller checks every chain it meets, and that the
+first certificate holds the signature key of its leaf. This library opens no
+certificate, so a caller that lists it and does not check takes any chain
+from anyone.
+""".
+-type options() :: #{credentials => [basic | x509]}.
 
 -doc "The private keys of a key package: its init key, its leaf key and its signature key.".
 -type private() :: #{init := binary(), encryption := binary(), signature := binary()}.
@@ -27,11 +39,32 @@ key pair of the client, as `fuin_suite:key_pair/1` makes one.
     {NotBefore :: fuin_wire:u64(), NotAfter :: fuin_wire:u64()}
 ) -> {fuin_wire:key_package(), private()}.
 new(Suite, SignaturePair, Identity, Lifetime) ->
+    new(Suite, SignaturePair, {basic, Identity}, Lifetime, #{}).
+
+-doc """
+As `new/4`, with the credential given whole: `{basic, Identity}`, or
+`{x509, Certificates}` with the DER of each certificate, the client's own
+first. The certificates are not opened here or anywhere in this library: that
+the first one holds the public key of `SignaturePair` is the caller's to see
+to, and to check for the credentials of others.
+""".
+-spec new(
+    fuin_suite:t(),
+    {Public :: binary(), Private :: binary()},
+    fuin_wire:credential(),
+    {NotBefore :: fuin_wire:u64(), NotAfter :: fuin_wire:u64()},
+    options()
+) -> {fuin_wire:key_package(), private()}.
+new(Suite, SignaturePair, Credential, Lifetime, Opts) ->
     try
         #{id := Id} = Suite,
         {SignaturePublic, SignaturePrivate} = SignaturePair,
         {NotBefore, NotAfter} = Lifetime,
-        true = is_binary(Identity),
+        Own = fuin_leaf_node:kind(Credential),
+        [] = maps:keys(Opts) -- [credentials],
+        Kinds = maps:get(credentials, Opts, [Own]),
+        true = lists:member(Own, Kinds),
+        [] = [Kind || Kind <- Kinds, Kind =/= basic, Kind =/= x509],
         Size = fuin_suite:nh(Suite),
         {InitPublic, InitPrivate} = fuin_hpke:derive_key_pair(
             Suite, crypto:strong_rand_bytes(Size)
@@ -43,13 +76,16 @@ new(Suite, SignaturePair, Identity, Lifetime) ->
             #{
                 encryption_key => Public,
                 signature_key => SignaturePublic,
-                credential => {basic, Identity},
+                credential => Credential,
                 capabilities => #{
                     versions => [1],
                     cipher_suites => [Id],
                     extensions => [],
                     proposals => [],
-                    credentials => [1]
+                    credentials => [
+                        Type
+                     || {Type, Kind} <- [{1, basic}, {2, x509}], lists:member(Kind, Kinds)
+                    ]
                 },
                 source => {key_package, NotBefore, NotAfter},
                 extensions => [],
