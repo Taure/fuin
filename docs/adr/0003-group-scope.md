@@ -55,10 +55,14 @@ member does not follow is one that member will break.
    first, so that `merge/1` cannot move to an epoch other than the one that
    was sent.
 7. **A commit leaves out what it cannot commit.** A proposal that waits and
-   is not valid, or that loses its leaf to another, is left out of a commit
-   made here and reported, as section 12.2 asks. Otherwise one bad proposal
-   would keep every member from committing, and the epoch would never end. A
-   commit that is received is held to the rules in full.
+   is not valid, or that loses its leaf or its key to another, is left out of
+   a commit made here and reported, as section 12.2 asks: a Remove goes
+   before an Update, and a later Update before an earlier. Otherwise one bad
+   proposal would keep every member from committing, and the epoch would
+   never end. Any member can fill the list with such proposals, so choosing
+   among them walks the tree a fixed number of times and not once for each.
+   A commit that is received is held to the rules in full. A proposal is
+   checked before it is sent as well, as far as it can be on its own.
 8. **One deviation from the letter of the vectors.** The generator of the
    vectors writes a P-521 private key without leading zero bytes. This library
    takes 66 bytes, as RFC 9180 has it, and the test pads the key. A private

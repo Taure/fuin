@@ -860,7 +860,7 @@ readme_test() ->
 %% section 12.2. Each case: who commits, what was proposed and by whom, how
 %% many proposals the commit names and what the others make of it.
 dropped_test_() ->
-    {Suite, Alone} = created(1, #{}),
+    {Suite, Alone} = created(1, #{max_leaves => 4}),
     Three = #{~"b" := B} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
     {_, Stranger} = fuin_suite:key_pair(Suite),
     {Unsigned, _} = fuin_key_package:new(
@@ -870,6 +870,10 @@ dropped_test_() ->
     {Twin, _} = fuin_key_package:new(Suite, Pair, ~"d", {0, 1 bsl 40}),
     {Other, _} = fuin_key_package:new(Suite, Pair, ~"d", {0, 1 bsl 40}),
     Nowhere = {forged, forged(B, {proposal, {remove, 9}})},
+    #{signature_key := Private, tree := Tree} = groups_inside(maps:get(~"c", Three)),
+    {ok, #{signature_key := Public}} = fuin_tree:member(Tree, 2),
+    {Again, _} = fuin_key_package:new(Suite, {Public, Private}, ~"c", {0, 1 bsl 40}),
+    {Fifth, _} = member(Suite, ~"e"),
     [
         {Title, ?_test(went(Three, Who, Proposed, Named, Events))}
      || {Title, Who, Proposed, Named, Events} <- [
@@ -889,7 +893,9 @@ dropped_test_() ->
                 {commit, 0}, {commit, 0}
             ]},
             {"a key package that does not check", ~"a",
-                [{~"b", {add, Unsigned}}, {~"c", {remove, 1}}], 1, [{commit, 0}, {removed, 0}]},
+                [{forged, forged(B, {proposal, {add, Unsigned}})}, {~"c", {remove, 1}}], 1, [
+                    {commit, 0}, {removed, 0}
+                ]},
             {"a PSK the one who commits does not hold", ~"a",
                 [{~"b", {psk, ~"unknown"}}, {~"b", {extensions, []}}], 1, [
                     {commit, 0}, {commit, 0}
@@ -898,9 +904,16 @@ dropped_test_() ->
                 [{~"b", {extensions, []}}, {~"c", {extensions, [{5, <<>>}]}}], 1, [
                     {commit, 0}, {commit, 0}
                 ]},
-            {"two key packages of one client leave only the Removes", ~"a",
-                [{~"b", {add, Twin}}, {~"c", {add, Other}}, {~"b", {remove, 2}}], 1, [
+            {"two key packages of one client", ~"a",
+                [{~"b", {add, Twin}}, {~"c", {add, Other}}, {~"b", {remove, 2}}, {~"c", update}], 2,
+                [{commit, 0}, {removed, 0}]},
+            {"a member who is removed and comes back, and a PSK nobody holds", ~"a",
+                [{~"b", {remove, 2}}, {~"a", {add, Again}}, {~"b", {psk, ~"unknown"}}], 2, [
                     {commit, 0}, {removed, 0}
+                ]},
+            {"more new members than there is room for", ~"a",
+                [{~"b", {add, Twin}}, {~"c", {add, Fifth}}, {~"b", {psk, ~"unknown"}}], 1, [
+                    {commit, 0}, {commit, 0}
                 ]},
             {"nothing wrong", ~"b", [{~"c", update}, {~"a", {add, Twin}}], 2, [
                 {commit, 1}, {commit, 1}
@@ -1126,7 +1139,7 @@ option_test_() ->
             {handle, [A, Message, #{wire => public_message}]},
             {handle, [A, Message, #{tree => []}]},
             {propose, [A, update, #{psks => #{}}]},
-            {propose, [A, update, #{now => 1}]},
+            {propose, [A, update, #{path => true}]},
             {commit, [A, #{tree => []}]},
             {commit, [A, #{extensions => []}]},
             {commit, [A, #{max_leaves => 4}]},
@@ -1237,3 +1250,103 @@ taken_in(Welcome, KeyPackage, Private, Known) ->
         {ok, Group} -> {ok, Group};
         {error, not_for_me} -> none
     end.
+
+%% Of two Updates from one member the later is the one to commit, section
+%% 12.2.
+latest_test() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A, ~"c" := C} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    Public = #{wire => public_message},
+    {ok, Early, C1} = fuin_group:propose(C, update, Public),
+    {ok, Late, C2} = fuin_group:propose(C1, update, Public),
+    {ok, {proposal, 2, First}, A1} = fuin_group:handle(A, wire(Early), #{}),
+    {ok, {proposal, 2, _}, A2} = fuin_group:handle(A1, wire(Late), #{}),
+    {ok, #{commit := Commit, dropped := Dropped}, _} = fuin_group:commit(A2, Public),
+    ?assertEqual([First], Dropped),
+    ?assertMatch({ok, {commit, 0}, _}, fuin_group:handle(C2, wire(Commit), #{})).
+
+%% What a member will not send.
+unsent_test_() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    {KeyPackage, Mine} = member(Suite, ~"c"),
+    {_, Stranger} = fuin_suite:key_pair(Suite),
+    {Unsigned, _} = fuin_key_package:new(
+        Suite, {element(1, fuin_suite:key_pair(Suite)), Stranger}, ~"x", {0, 1 bsl 40}
+    ),
+    #{leaf_node := Leaf} = KeyPackage,
+    Twice = KeyPackage#{leaf_node := Leaf#{extensions := [{16#F000, <<>>}, {16#F000, <<>>}]}},
+    [
+        [
+            ?_assertEqual({error, Reason}, fuin_group:propose(A, Proposal, #{})),
+            ?_assertEqual({error, Reason}, fuin_group:commit(A, #{proposals => [Proposal]}))
+        ]
+     || {Reason, Proposal} <- [
+            {malformed, {extensions, [{5, <<>>}, {5, <<>>}]}},
+            {malformed, {extensions, [{3, <<0, 0, 0>>}, {3, <<0, 0, 0>>}]}},
+            {extensions, {extensions, [{7, <<>>}]}},
+            {proposals, {remove, 9}},
+            {signature, {add, Unsigned}},
+            {malformed, {add, Twice}}
+        ]
+    ] ++
+        [
+            ?_assertEqual(
+                {error, lifetime},
+                fuin_group:propose(A, {add, KeyPackage}, #{now => 1 bsl 41})
+            ),
+            ?_assertMatch({ok, _, _}, fuin_group:propose(A, {add, KeyPackage}, #{now => 5})),
+            ?_assertEqual(
+                {error, extensions},
+                fuin_group:create(Suite, ~"g", KeyPackage, Mine, #{
+                    extensions => [{5, <<>>}, {5, <<>>}]
+                })
+            )
+        ].
+
+%% A member who is removed still checks what it can of the commit that
+%% removes it: that there is a path, and that the leaf in it is the sender's.
+leaving_test_() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"b" := B, ~"c" := C} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    #{tree := Tree, keys := Keys, me := Me, signature_key := SignatureKey, context := Context} =
+        groups_inside(B),
+    {ok, Mine} = fuin_tree:member(Tree, Me),
+    #{epoch := Epoch} = Context,
+    Pathed = fun(Template) ->
+        #{path := Path} = fuin_treekem:encap(
+            Suite,
+            fuin_tree:remove(Tree, 2),
+            Keys,
+            Me,
+            Template,
+            SignatureKey,
+            Context#{epoch := Epoch + 1, tree_hash := <<>>},
+            []
+        ),
+        Path
+    end,
+    Good = #{leaf_node := Leaf} = Pathed(Mine),
+    Removal = fun(Path) ->
+        forged(B, {commit, #{proposals => [{proposal, {remove, 2}}], path => Path}})
+    end,
+    [
+        ?_assertMatch({ok, {removed, 1}, _}, fuin_group:handle(C, Removal(Good), #{})),
+        ?_assertEqual({error, path}, fuin_group:handle(C, Removal(undefined), #{})),
+        ?_assertEqual(
+            {error, credential},
+            fuin_group:handle(
+                C, Removal(Pathed(Mine#{credential := {x509, [~"certificate"]}})), #{}
+            )
+        ),
+        ?_assertEqual(
+            {error, signature},
+            fuin_group:handle(
+                C, Removal(Good#{leaf_node := Leaf#{signature := binary:copy(<<1>>, 64)}}), #{}
+            )
+        ),
+        ?_assertEqual(
+            {error, source},
+            fuin_group:handle(C, Removal(Good#{leaf_node := Mine}), #{})
+        )
+    ].

@@ -32,6 +32,7 @@ proposals decides how large a group may get.
     update/3,
     remove/2,
     key/2,
+    keys/1,
     fresh/2,
     filtered/2,
     rekey/4,
@@ -310,10 +311,15 @@ key(#{nodes := Nodes}, Index) ->
         #{} -> {error, blank}
     end.
 
+-doc "The encryption key of every node that is in use.".
+-spec keys(t()) -> [binary()].
+keys(#{nodes := Nodes}) ->
+    [Key || _ := {_, #{encryption_key := Key}} <- Nodes].
+
 -doc "Whether these encryption keys differ from each other and from every key in the tree.".
 -spec fresh(t(), [binary()]) -> boolean().
-fresh(#{nodes := Nodes}, Keys) ->
-    Held = #{Key => [] || _ := {_, #{encryption_key := Key}} <- Nodes},
+fresh(Tree, Keys) ->
+    Held = #{Key => [] || Key <- keys(Tree)},
     not repeated(Keys) andalso [] =:= [Key || Key <- Keys, is_map_key(Key, Held)].
 
 -doc """
@@ -406,10 +412,9 @@ validate(Suite, Tree, GroupId) ->
 
 -doc "Whether no two members share a signature key and no two nodes an encryption key.".
 -spec distinct(t()) -> ok | {error, duplicate_key}.
-distinct(#{nodes := Nodes} = Tree) ->
+distinct(Tree) ->
     Signature = [Key || {_, #{signature_key := Key}} <- members(Tree)],
-    Encryption = [Key || _ := {_, #{encryption_key := Key}} <- Nodes],
-    case repeated(Signature) orelse repeated(Encryption) of
+    case repeated(Signature) orelse repeated(keys(Tree)) of
         true -> {error, duplicate_key};
         false -> ok
     end.
