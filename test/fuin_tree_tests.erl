@@ -745,7 +745,7 @@ path_copied_test() ->
 %% is what `validate/3` accepts.
 path_test() ->
     {ok, Suite} = fuin_suite:find(1),
-    [{PrivateA, A}, {_, B}, {_, C}] = [
+    [{PrivateA, A}, {_, B}, {PrivateC, C}] = [
         begin
             {Private, Leaf} = keys(Suite, Name),
             {Private,
@@ -771,10 +771,9 @@ path_test() ->
     {ok, Again, Next} = fuin_tree:rekey(
         Suite, fuin_tree:place(Keyed, 0, Signed(Hash)), 2, [Top]
     ),
-    {_, Third} = keys(Suite, ~"c"),
     ?assertMatch({ok, _}, fuin_tree:member(Again, 2)),
     ?assertEqual({error, blank}, fuin_tree:key(Again, 5)),
     ?assertEqual({ok, Low}, fuin_tree:key(Again, 1)),
     ?assertEqual({ok, Top}, fuin_tree:key(Again, 3)),
-    ?assert(is_binary(Next)),
-    ?assert(is_map(Third)).
+    Last = fuin_leaf_node:sign(Suite, PrivateC, C#{source := {commit, Next}}, {~"group", 2}),
+    ?assertEqual(ok, fuin_tree:validate(Suite, fuin_tree:place(Again, 2, Last), ~"group")).

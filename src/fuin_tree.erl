@@ -312,7 +312,7 @@ The filtered direct path of a leaf, section 4.1.2: its ancestors from the
 lowest up, each with its child on the other side. An ancestor whose other side
 has nobody in it is left out.
 """.
--spec filtered(t(), non_neg_integer()) ->
+-spec filtered(t(), fuin_wire:u32()) ->
     [{Parent :: fuin_tree_math:index(), Copath :: fuin_tree_math:index()}].
 filtered(#{leaves := Leaves} = Tree, Leaf) ->
     [
@@ -330,7 +330,7 @@ Gives the parents on the filtered direct path of a leaf the keys of an update
 path, lowest first, and blanks the rest of its direct path, section 7.5. The
 parent hash that comes back is the one the leaf of that path must carry.
 """.
--spec rekey(fuin_suite:t(), t(), non_neg_integer(), [binary()]) ->
+-spec rekey(fuin_suite:t(), t(), fuin_wire:u32(), [binary()]) ->
     {ok, t(), ParentHash :: binary()} | {error, path}.
 rekey(Suite, #{leaves := Leaves, nodes := Nodes} = Tree, Leaf, Keys) ->
     Filtered = filtered(Tree, Leaf),
@@ -363,7 +363,7 @@ keyed(Suite, Tree, [{Index, Copath} | Above], [Key | Keys], Nodes) ->
 Sets a member's leaf and leaves the parents above it as they are. For the leaf
 of an update path, after `rekey/4`.
 """.
--spec place(t(), non_neg_integer(), fuin_wire:leaf_node()) -> t().
+-spec place(t(), fuin_wire:u32(), fuin_wire:leaf_node()) -> t().
 place(#{nodes := Nodes} = Tree, Leaf, Node) when is_map_key(2 * Leaf, Nodes) ->
     Tree#{nodes := Nodes#{2 * Leaf := copied({leaf, Node})}}.
 
@@ -440,9 +440,7 @@ listed(Leaves, Nodes, Parent, Leaf) ->
                 not lists:member(Leaf, Listed)
             ].
 
-below(Index, Above) ->
-    Span = (1 bsl fuin_tree_math:level(Above)) - 1,
-    Index >= Above - Span andalso Index =< Above + Span.
+below(Index, Above) -> fuin_tree_math:below(Index, Above).
 
 signed(_, [], _) ->
     ok;
@@ -538,7 +536,5 @@ carried({parent, #{parent_hash := Hash}}) -> Hash;
 carried({leaf, #{source := {commit, Hash}}}) -> Hash;
 carried({leaf, _}) -> none.
 
-same(none, _) ->
-    false;
-same(Hash, Expected) ->
-    byte_size(Hash) =:= byte_size(Expected) andalso crypto:hash_equals(Hash, Expected).
+same(none, _) -> false;
+same(Hash, Expected) -> fuin_suite:equal(Hash, Expected).

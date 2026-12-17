@@ -13,9 +13,11 @@ The private keys a member holds are a map from node index to HPKE private key.
 It is secret: see ADR 0002. A function here that fails, fails with `badarg`
 and nothing else.
 
-The group context handed in is the one of the new epoch. Its tree hash is set
-here, from the tree as the update path leaves it, and the context comes back
-complete.
+The group context handed in is the provisional one of section 12.4.2: the
+new epoch and the new extensions, with the confirmed transcript hash of the
+epoch that ends. Its tree hash is set here, from the tree as the update path
+leaves it. What comes back is still provisional: the key schedule takes the
+context only once the confirmed transcript hash is the new one.
 """.
 
 -export([key_pair/2, encap/8, decap/8, join/6]).
@@ -56,17 +58,20 @@ node; the encryption key, the source and the signature are set here.
 Welcome and get no ciphertext.
 
 `path_secrets` in the result are for the Welcome: a new member is sent the
-one of the lowest parent it shares with the committer.
+one of the lowest parent it shares with the committer. They are of no other
+use and are to be dropped once the Welcome is made.
+
+Fails if the signature key is not the one of the leaf.
 """.
 -spec encap(
     fuin_suite:t(),
     fuin_tree:t(),
     keys(),
-    non_neg_integer(),
+    fuin_wire:u32(),
     fuin_wire:leaf_node(),
     binary(),
     fuin_wire:group_context(),
-    [non_neg_integer()]
+    [fuin_wire:u32()]
 ) -> sent().
 encap(Suite, Tree, Keys, Leaf, Template, SignatureKey, Context, Excluded) ->
     try
@@ -88,6 +93,7 @@ encap(Suite, Tree, Keys, Leaf, Template, SignatureKey, Context, Excluded) ->
             Template#{encryption_key := LeafPublic, source := {commit, ParentHash}},
             {GroupId, Leaf}
         ),
+        true = fuin_leaf_node:verify(Suite, Signed, {GroupId, Leaf}),
         Tree2 = fuin_tree:place(Tree1, Leaf, Signed),
         Context1 = Context#{tree_hash := fuin_tree:hash(Suite, Tree2)},
         Info = fuin_encode:group_context(Context1),
@@ -106,7 +112,7 @@ encap(Suite, Tree, Keys, Leaf, Template, SignatureKey, Context, Excluded) ->
         #{
             path => #{leaf_node => Signed, nodes => Nodes},
             tree => Tree2,
-            keys => maps:merge(forgotten(Tree, Leaf, Keys), Held#{2 * Leaf => LeafPrivate}),
+            keys => maps:merge(kept(Tree2, Leaf, Keys), Held#{2 * Leaf => LeafPrivate}),
             commit_secret => Commit,
             context => Context1,
             path_secrets => paired(Parents, Secrets)
@@ -119,8 +125,6 @@ encap(Suite, Tree, Keys, Leaf, Template, SignatureKey, Context, Excluded) ->
 paired([], []) -> [];
 paired([A | As], [B | Bs]) -> [{A, B} | paired(As, Bs)].
 
-%% One secret for each parent, each derived from the one below, and the commit
-%% secret after the last.
 -spec secrets(fuin_suite:t(), binary(), non_neg_integer()) -> {[binary()], binary()}.
 secrets(_, Secret, 0) ->
     {[], Secret};
@@ -138,10 +142,18 @@ sealed(Suite, Tree, Index, Info, Secret) ->
     ),
     {KemOutput, Ciphertext}.
 
-%% The keys of the nodes an update path replaces or blanks are of no use.
-forgotten(Tree, Leaf, Keys) ->
-    Replaced = fuin_tree_math:direct_path(2 * Leaf, fuin_tree:leaves(Tree)),
-    maps:without([2 * Leaf | Replaced], Keys).
+%% The keys that are still of use after an update path: those of nodes that
+%% are in use and that the path did not replace. A node a proposal blanked
+%% before the path, or the path itself blanked, has no key to hold.
+-spec kept(fuin_tree:t(), fuin_wire:u32(), keys()) -> keys().
+kept(Tree, Sender, Keys) ->
+    Replaced = [2 * Sender | fuin_tree_math:direct_path(2 * Sender, fuin_tree:leaves(Tree))],
+    maps:from_list([
+        {Index, Key}
+     || {Index, Key} <- maps:to_list(Keys),
+        not lists:member(Index, Replaced),
+        {ok, _} <- [fuin_tree:key(Tree, Index)]
+    ]).
 
 -doc """
 Takes the update path of the member at `Sender` as the member at `Me`: checks
@@ -155,11 +167,11 @@ The caller checks the rest of what section 7.3 asks of the new leaf.
     fuin_suite:t(),
     fuin_tree:t(),
     keys(),
-    non_neg_integer(),
-    non_neg_integer(),
+    fuin_wire:u32(),
+    fuin_wire:u32(),
     fuin_wire:update_path(),
     fuin_wire:group_context(),
-    [non_neg_integer()]
+    [fuin_wire:u32()]
 ) ->
     {ok, received()}
     | {error,
@@ -177,7 +189,7 @@ decap(Suite, Tree, Keys, Me, Sender, Path, Context, Excluded) ->
         true = is_map(Keys),
         #{leaf_node := Leaf, nodes := Nodes} = Path,
         #{group_id := GroupId} = Context,
-        Public = [Key || #{encryption_key := Key} <- Nodes],
+        Public = [maps:get(encryption_key, Node) || Node <- Nodes],
         Filtered = fuin_tree:filtered(Tree, Sender),
         maybe
             #{source := {commit, ParentHash}, encryption_key := LeafKey} ?= Leaf,
@@ -185,7 +197,7 @@ decap(Suite, Tree, Keys, Me, Sender, Path, Context, Excluded) ->
             ok ?= check(fuin_tree:fresh(Tree, [LeafKey | Public]), duplicate_key),
             ok ?= check([] =:= unusable(Suite, [LeafKey | Public]), invalid_key),
             {ok, Tree1, Expected} ?= fuin_tree:rekey(Suite, Tree, Sender, Public),
-            ok ?= check(same(ParentHash, Expected), parent_hash),
+            ok ?= check(fuin_suite:equal(ParentHash, Expected), parent_hash),
             Tree2 = fuin_tree:place(Tree1, Sender, Leaf),
             Sent = paired(Filtered, Nodes),
             ok ?= check(counted(Tree2, Sent, Excluded), path),
@@ -205,7 +217,7 @@ decap(Suite, Tree, Keys, Me, Sender, Path, Context, Excluded) ->
             ),
             {ok, #{
                 tree => Tree2,
-                keys => maps:merge(forgotten(Tree, Sender, Keys), Held),
+                keys => maps:merge(kept(Tree2, Sender, Keys), Held),
                 commit_secret => Commit,
                 context => Context1
             }}
@@ -223,16 +235,13 @@ unusable(Suite, Keys) ->
 check(true, _) -> ok;
 check(false, Reason) -> {error, Reason}.
 
-same(Hash, Expected) ->
-    byte_size(Hash) =:= byte_size(Expected) andalso crypto:hash_equals(Hash, Expected).
-
-%% Each parent comes with one ciphertext for each node its secret is sent to.
 counted(Tree, Sent, Excluded) ->
     [] =:=
         [
             Parent
-         || {{Parent, Copath}, #{encrypted_path_secret := Ciphertexts}} <- Sent,
-            length(recipients(Tree, Copath, Excluded)) =/= length(Ciphertexts)
+         || {{Parent, Copath}, Node} <- Sent,
+            length(recipients(Tree, Copath, Excluded)) =/=
+                length(maps:get(encrypted_path_secret, Node))
         ].
 
 %% The path secret is in the first parent that has this member under its other
@@ -240,9 +249,10 @@ counted(Tree, Sent, Excluded) ->
 opened(_, _, _, _, [], _, _) ->
     {error, no_key};
 opened(Suite, Tree, Keys, Me, [{{_, Copath}, Node} | Above] = Sent, Excluded, Info) ->
-    case under(Tree, Me, Copath) of
+    case fuin_tree_math:below(2 * Me, Copath) of
         true ->
             #{encrypted_path_secret := Ciphertexts} = Node,
+            Size = fuin_suite:nh(Suite),
             Mine = [
                 {maps:get(Index, Keys), Ciphertext}
              || {Index, Ciphertext} <- paired(recipients(Tree, Copath, Excluded), Ciphertexts),
@@ -255,7 +265,8 @@ opened(Suite, Tree, Keys, Me, [{{_, Copath}, Node} | Above] = Sent, Excluded, In
                             Suite, Private, ~"UpdatePathNode", Info, KemOutput, Ciphertext
                         )
                     of
-                        {ok, Secret} -> {ok, Secret, Sent};
+                        {ok, Secret} when byte_size(Secret) =:= Size -> {ok, Secret, Sent};
+                        {ok, _} -> {error, path_secret};
                         {error, _} -> {error, decrypt}
                     end;
                 [] ->
@@ -265,32 +276,32 @@ opened(Suite, Tree, Keys, Me, [{{_, Copath}, Node} | Above] = Sent, Excluded, In
             opened(Suite, Tree, Keys, Me, Above, Excluded, Info)
     end.
 
-under(Tree, Leaf, Index) ->
-    Index =:= 2 * Leaf orelse
-        lists:member(Index, fuin_tree_math:direct_path(2 * Leaf, fuin_tree:leaves(Tree))).
-
 -doc """
 Gives a new member the keys it shares with the committer, from the path secret
-in its Welcome: the key of the lowest parent in use that the two leaves share,
-and of every parent in use above it. Each must be the key the tree holds.
+in its Welcome: the key of the lowest parent the two leaves share, and of
+every parent in use above it. Each must be the key the tree holds, and each
+must be a node the commit set: one that stands for all below it, with no
+unmerged leaves. A key from before the member joined is not one it may hold.
 """.
 -spec join(
-    fuin_suite:t(), fuin_tree:t(), keys(), non_neg_integer(), non_neg_integer(), binary()
+    fuin_suite:t(), fuin_tree:t(), keys(), fuin_wire:u32(), fuin_wire:u32(), binary()
 ) -> {ok, keys()} | {error, path_secret}.
 join(Suite, Tree, Keys, Me, Signer, PathSecret) ->
     try
         true = is_map(Keys) andalso is_binary(PathSecret),
         Leaves = fuin_tree:leaves(Tree),
         Mine = fuin_tree_math:direct_path(2 * Me, Leaves),
-        Shared = [
-            {Index, Key}
-         || Index <- fuin_tree_math:direct_path(2 * Signer, Leaves),
-            lists:member(Index, Mine),
-            {ok, Key} <- [fuin_tree:key(Tree, Index)]
+        Common = [
+            Index
+         || Index <- fuin_tree_math:direct_path(2 * Signer, Leaves), lists:member(Index, Mine)
         ],
+        Shared = [{Index, Key} || Index <- Common, {ok, Key} <- [fuin_tree:key(Tree, Index)]],
         {Secrets, _} = secrets(Suite, PathSecret, length(Shared)),
         Pairs = [key_pair(Suite, Secret) || Secret <- Secrets],
-        case Shared =/= [] andalso [Key || {Key, _} <- Pairs] =:= [Key || {_, Key} <- Shared] of
+        case
+            byte_size(PathSecret) =:= fuin_suite:nh(Suite) andalso set(Tree, Common, Shared) andalso
+                [Key || {Key, _} <- Pairs] =:= [Key || {_, Key} <- Shared]
+        of
             true ->
                 Held = maps:from_list(
                     paired([Index || {Index, _} <- Shared], [Key || {_, Key} <- Pairs])
@@ -302,3 +313,10 @@ join(Suite, Tree, Keys, Me, Signer, PathSecret) ->
     catch
         error:_ -> error(badarg)
     end.
+
+%% Whether the lowest parent the two share is in use, and it and every parent
+%% in use above it stand for all below them.
+set(Tree, [Lowest | _], [{Lowest, _} | _] = Shared) ->
+    [] =:= [Index || {Index, _} <- Shared, fuin_tree:resolution(Tree, Index) =/= [Index]];
+set(_, _, _) ->
+    false.

@@ -93,7 +93,6 @@ path(V, Sent) ->
             ?assertEqual(fuin_vectors:hex(Sent, ~"tree_hash_after"), fuin_tree:hash(Suite, After)),
             ?assertEqual(fuin_vectors:hex(Sent, ~"tree_hash_after"), maps:get(tree_hash, Context)),
             {Public, Private} = fuin_treekem:key_pair(Suite, binary:decode_hex(Hex)),
-            ?assert(lists:member(Private, maps:values(Keys1))),
             ?assertEqual([Private], [
                 Key
              || Index := Key <- Keys1, {ok, Public} =:= fuin_tree:key(After, Index)
@@ -298,6 +297,13 @@ welcome(Size) ->
     #group{suite = Suite, members = Members} = Group,
     #{path := Path, tree := Tree, commit_secret := Commit, path_secrets := Secrets} =
         sent(Group, 0, #{}, [New]),
+    ?assertEqual(
+        [
+            length(fuin_tree:resolution(Group#group.tree, Copath) -- [2 * New])
+         || {_, Copath} <- fuin_tree:filtered(Group#group.tree, 0)
+        ],
+        [length(Ciphertexts) || #{encrypted_path_secret := Ciphertexts} <- maps:get(nodes, Path)]
+    ),
     [
         ?assertMatch(
             {ok, #{tree := Tree, commit_secret := Commit}}, received(Group, Me, 0, #{}, Path, [New])
@@ -305,14 +311,6 @@ welcome(Size) ->
      || Me := _ <- Members, Me =/= 0, Me =/= New
     ],
     ?assertEqual({error, no_key}, received(Group, New, 0, #{}, Path, [New])),
-    ?assertEqual(
-        [],
-        [
-            Ciphertexts
-         || #{encrypted_path_secret := Ciphertexts} <- maps:get(nodes, Path),
-            length(Ciphertexts) > Size
-        ]
-    ),
     Mine = fuin_tree_math:direct_path(2 * New, fuin_tree:leaves(Tree)),
     [{Shared, Secret} | _] = [Pair || {Index, _} = Pair <- Secrets, lists:member(Index, Mine)],
     #{New := {_, Private}} = Members,
@@ -356,6 +354,104 @@ unmerged_test() ->
     {ok, #{keys := FirstKeys, commit_secret := Commit}} = received(Grown, 0, 1, Held, Path, []),
     whole(Suite, Tree2, 0, FirstKeys).
 
+%% A member added in this commit is left out of a resolution it is in as an
+%% unmerged leaf, too.
+excluded_test() ->
+    Group = #group{suite = Suite, members = Members} = group(1, 7),
+    #{path := First, tree := Tree1, keys := Keys6} = sent(Group, 6, #{}, []),
+    Earlier =
+        #{
+            Me => begin
+                {ok, #{keys := Mine}} = received(Group, Me, 6, #{}, First, []),
+                maps:remove(2 * Me, Mine)
+            end
+         || Me <- lists:seq(0, 5)
+        },
+    #{6 := {SignatureKey, _}} = Members,
+    #{12 := LeafKey} = Keys6,
+    {New, Grown} = added(Group#group{
+        tree = Tree1, members = Members#{6 := {SignatureKey, LeafKey}}
+    }),
+    Held = Earlier#{6 => maps:remove(12, Keys6)},
+    ?assertEqual(7, New),
+    ?assertEqual([11, 14], fuin_tree:resolution(Grown#group.tree, 11)),
+    #{path := Path, tree := Tree2, commit_secret := Commit, path_secrets := Secrets} =
+        sent(Grown, 0, Held, [New]),
+    ?assertMatch([_, _, #{encrypted_path_secret := [_]}], maps:get(nodes, Path)),
+    [
+        ?assertMatch({ok, #{commit_secret := Commit}}, received(Grown, Me, 0, Held, Path, [New]))
+     || Me <- lists:seq(1, 6)
+    ],
+    ?assertEqual({error, no_key}, received(Grown, New, 0, #{}, Path, [New])),
+    #{New := {_, Private}} = Grown#group.members,
+    {7, <<Top/binary>>} = lists:last(Secrets),
+    {ok, Keys} = fuin_treekem:join(Suite, Tree2, #{2 * New => Private}, New, 0, Top),
+    ?assertEqual([7, 14], lists:sort(maps:keys(Keys))),
+    consistent(Suite, Tree2, Keys).
+
+%% A proposal that blanked nodes before the commit leaves no key behind for
+%% them.
+removed_test() ->
+    Group = #group{suite = Suite, members = Members} = group(1, 4),
+    #{path := First, tree := Tree1} = sent(Group, 0, #{}, []),
+    Held =
+        #{
+            Me => begin
+                {ok, #{keys := Mine}} = received(Group, Me, 0, #{}, First, []),
+                maps:remove(2 * Me, Mine)
+            end
+         || Me <- [1, 2, 3]
+        },
+    Gone = Group#group{tree = fuin_tree:remove(Tree1, 0), members = maps:remove(0, Members)},
+    ?assertEqual([1, 3], lists:sort(maps:keys(maps:get(1, Held)))),
+    ?assertEqual({error, blank}, fuin_tree:key(Gone#group.tree, 1)),
+    #{path := Path, tree := Tree2, keys := SenderKeys, commit_secret := Commit} =
+        sent(Gone, 2, Held, []),
+    whole(Suite, Tree2, 2, SenderKeys),
+    [
+        begin
+            {ok, #{keys := Mine, commit_secret := Commit}} = received(Gone, Me, 2, Held, Path, []),
+            whole(Suite, Tree2, Me, Mine)
+        end
+     || Me <- [1, 3]
+    ].
+
+%% A new member is only given keys of nodes the commit set. Without a path
+%% there are none, and a node that lists it as unmerged has a key from before
+%% it joined.
+join_test() ->
+    Pair = #group{suite = Suite, tree = Small, members = #{1 := {_, Second}}} = group(1, 2),
+    ?assertEqual(
+        {error, path_secret},
+        fuin_treekem:join(Suite, Small, #{2 => Second}, 1, 0, crypto:strong_rand_bytes(32))
+    ),
+    #{tree := Set, path_secrets := [{1, Low}]} = sent(Pair, 0, #{}, []),
+    ?assertMatch({ok, #{1 := _}}, fuin_treekem:join(Suite, Set, #{2 => Second}, 1, 0, Low)),
+    ?assertEqual(
+        {error, path_secret}, fuin_treekem:join(Suite, Set, #{2 => Second}, 1, 0, <<Low/binary, 0>>)
+    ),
+    Group = #group{members = Members} = group(1, 3),
+    #{tree := Tree1, keys := Keys0, path_secrets := [{1, _}, {3, Old}]} = sent(Group, 0, #{}, []),
+    #{0 := {SignatureKey, _}} = Members,
+    {3, #group{tree = Tree2, members = #{3 := {_, Private}}}} = added(Group#group{
+        tree = Tree1, members = Members#{0 := {SignatureKey, maps:get(0, Keys0)}}
+    }),
+    ?assertEqual([3, 6], fuin_tree:resolution(Tree2, 3)),
+    ?assertEqual(
+        {error, path_secret}, fuin_treekem:join(Suite, Tree2, #{6 => Private}, 3, 0, Old)
+    ).
+
+%% A commit signed with a key that is not the leaf's would be refused by
+%% everyone else, so it is not made.
+signer_test() ->
+    #group{suite = Suite, tree = Tree, members = Members, context = Context} = group(1, 3),
+    #{0 := {_, Private}, 1 := {Other, _}} = Members,
+    {ok, Template} = fuin_tree:member(Tree, 0),
+    ?assertError(
+        badarg,
+        fuin_treekem:encap(Suite, Tree, #{0 => Private}, 0, Template, Other, Context, [])
+    ).
+
 refused_test_() ->
     Group = #group{suite = Suite, tree = Tree, members = Members, context = Context} = group(1, 4),
     #{path := Path} = sent(Group, 0, #{}, []),
@@ -368,6 +464,15 @@ refused_test_() ->
     #{encrypted_path_secret := [{KemOutput, Ciphertext}]} = Low,
     #{2 := {_, Private}} = Members,
     {ok, #{context := Sealed}} = received(Group, 1, 0, #{}, Path, []),
+    #{path_secrets := [{1, Lowest} | _]} = Again = sent(Group, 0, #{}, []),
+    #{path := #{nodes := [AgainLow, AgainHigh]} = AgainPath, context := AgainSealed} = Again,
+    {ok, LongKem, Long} = fuin_crypto:encrypt_with_label(
+        Suite,
+        fuin_hpke:public(Suite, element(2, maps:get(1, Members))),
+        ~"UpdatePathNode",
+        fuin_encode:group_context(AgainSealed),
+        <<Lowest/binary, 0>>
+    ),
     {ok, Kem, Wrong} = fuin_crypto:encrypt_with_label(
         Suite,
         fuin_hpke:public(Suite, element(2, maps:get(1, Members))),
@@ -430,6 +535,20 @@ refused_test_() ->
             ]
         ] ++
         [
+            ?_assertMatch({ok, _}, received(Group, 1, 0, #{}, AgainPath, [])),
+            ?_assertEqual(
+                {error, path_secret},
+                received(
+                    Group,
+                    1,
+                    0,
+                    #{},
+                    AgainPath#{
+                        nodes := [AgainLow#{encrypted_path_secret := [{LongKem, Long}]}, AgainHigh]
+                    },
+                    []
+                )
+            ),
             ?_assertEqual({error, signature}, received(Group, 1, 2, #{}, Path, [])),
             ?_assertEqual({error, no_key}, received(Group, 0, 0, #{}, Path, [])),
             ?_assertEqual(
@@ -486,6 +605,22 @@ bare_test_() ->
             {encap, [#{}, Tree, Keys, 0, Template, SignatureKey, Context, []]},
             {decap, [Suite, Tree, #{2 => Mine}, 1, 0, #{}, Context, []]},
             {decap, [Suite, Tree, #{2 => Mine}, 1, 0, Path, #{}, []]},
+            {decap, [Suite, Tree, #{2 => Mine}, 1, 0, Path#{nodes := [#{}, #{}]}, Context, []]},
+            {decap, [
+                Suite,
+                Tree,
+                #{2 => Mine},
+                1,
+                0,
+                Path#{
+                    nodes := [
+                        maps:remove(encrypted_path_secret, Node)
+                     || Node <- maps:get(nodes, Path)
+                    ]
+                },
+                Context,
+                []
+            ]},
             {decap, [Suite, Tree, #{2 => not_a_key}, 1, 0, Path, Context, []]},
             {decap, [Suite, Tree, not_keys, 1, 0, Path, Context, []]},
             {decap, [Suite, Tree, #{2 => Mine}, 1, 9, Path, Context, []]},

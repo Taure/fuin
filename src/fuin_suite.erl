@@ -16,6 +16,7 @@ error through, because both would put the key in the stack trace.
     hash/2,
     mac/3,
     check_mac/4,
+    equal/2,
     seal/5,
     open/5,
     sign/3,
@@ -68,8 +69,12 @@ mac(Suite, Key, Data) ->
 -doc "Compares in constant time. A tag of the wrong size is not equal.".
 -spec check_mac(t(), binary(), binary(), binary()) -> boolean().
 check_mac(Suite, Key, Data, Tag) ->
-    Mac = mac(Suite, Key, Data),
-    byte_size(Tag) =:= byte_size(Mac) andalso crypto:hash_equals(Mac, Tag).
+    equal(mac(Suite, Key, Data), Tag).
+
+-doc "Compares two hashes or tags in constant time. Two of different sizes are not equal.".
+-spec equal(binary(), binary()) -> boolean().
+equal(One, Other) ->
+    byte_size(One) =:= byte_size(Other) andalso crypto:hash_equals(One, Other).
 
 -doc "Fails for a key or nonce that is not the size the suite names.".
 -spec seal(t(), binary(), binary(), binary(), binary()) -> binary().
