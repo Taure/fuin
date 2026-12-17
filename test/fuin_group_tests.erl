@@ -1135,3 +1135,105 @@ option_test_() ->
             {discard, [not_a_group]}
         ]
     ].
+
+%% Many epochs of whatever comes: members propose at random, one of them
+%% commits with more of its own, some are removed and some join, and after
+%% every commit all who are in the group agree on it and can talk. The choices
+%% are the same on every run, the keys are not.
+soak_test_() ->
+    [
+        {timeout, 600,
+            {integer_to_list(Id), fun() ->
+                _ = rand:seed(exsss, {Id, 2, 3}),
+                {Suite, Alone} = created(Id, #{}),
+                soaked(Suite, Alone, 1, Rounds)
+            end}}
+     || {Id, Rounds} <- [{1, 150}, {2, 20}, {3, 60}, {4, 30}, {5, 10}, {6, 30}, {7, 12}]
+    ].
+
+soaked(_, _, _, 0) ->
+    ok;
+soaked(Suite, Groups, Fresh, Left) ->
+    Known = #{psks => #{~"id" => ~"a pre-shared key"}},
+    {Groups1, Offered, Fresh1} = offered(Suite, Groups, #{}, Fresh, rand:uniform(4) - 1),
+    Who = pick(maps:keys(Groups1)),
+    {Inline, Offered1, Fresh2} = extra(Suite, Groups1, Who, Offered, Fresh1),
+    {ok, #{commit := Commit, welcome := Welcome}, Staged} = fuin_group:commit(
+        maps:get(Who, Groups1),
+        Known#{wire => format(), path => rand:uniform(2) =:= 1, proposals => Inline}
+    ),
+    {ok, Mine} = fuin_group:merge(Staged),
+    Results = [
+        {Name, fuin_group:handle(Group, wire(Commit), Known)}
+     || Name := Group <- Groups1, Name =/= Who
+    ],
+    ?assertEqual([], [{Name, Reason} || {Name, {error, Reason}} <- Results]),
+    Stayed = #{Name => Next || {Name, {ok, {commit, _}, Next}} <- Results},
+    Groups2 = maps:merge(Stayed#{Who => Mine}, entered(Welcome, Offered1, Known)),
+    ?assertEqual(map_size(Groups2), length(fuin_group:members(Mine))),
+    agreed(Groups2),
+    soaked(Suite, said(Groups2, pick(maps:keys(Groups2)), ~"soak"), Fresh2, Left - 1).
+
+pick(List) ->
+    lists:nth(rand:uniform(length(List)), List).
+
+format() ->
+    pick([public_message, private_message]).
+
+%% Some members propose something.
+offered(_, Groups, Offered, Fresh, 0) ->
+    {Groups, Offered, Fresh};
+offered(Suite, Groups, Offered, Fresh, Left) ->
+    Names = maps:keys(Groups),
+    {Proposal, Offered1, Fresh1} =
+        case rand:uniform(4) of
+            1 ->
+                {update, Offered, Fresh};
+            2 ->
+                {{remove, fuin_group:me(maps:get(pick(Names), Groups))}, Offered, Fresh};
+            3 when map_size(Groups) < 10 ->
+                Name = <<"n", (integer_to_binary(Fresh))/binary>>,
+                {KeyPackage, Private} = member(Suite, Name),
+                {{add, KeyPackage}, Offered#{Name => {KeyPackage, Private}}, Fresh + 1};
+            _ ->
+                {{psk, ~"id"}, Offered, Fresh}
+        end,
+    Proposed = proposed_by(Groups, pick(Names), Proposal, #{
+        wire => format(), psks => #{~"id" => ~"a pre-shared key"}
+    }),
+    offered(Suite, Proposed, Offered1, Fresh1, Left - 1).
+
+%% What the one who commits adds of its own: at most one new member and at
+%% most one removal.
+extra(Suite, Groups, Who, Offered, Fresh) ->
+    Others = [fuin_group:me(Group) || Name := Group <- Groups, Name =/= Who],
+    Removal =
+        case {rand:uniform(3), Others} of
+            {1, [_ | _]} -> [{remove, pick(Others)}];
+            {_, _} -> []
+        end,
+    case rand:uniform(2) =:= 1 andalso map_size(Groups) < 10 of
+        true ->
+            Name = <<"n", (integer_to_binary(Fresh))/binary>>,
+            {KeyPackage, Private} = member(Suite, Name),
+            {[{add, KeyPackage} | Removal], Offered#{Name => {KeyPackage, Private}}, Fresh + 1};
+        false ->
+            {Removal, Offered, Fresh}
+    end.
+
+%% Those of the ones on offer that the commit took in.
+entered(undefined, _, _) ->
+    #{};
+entered(Welcome, Offered, Known) ->
+    {welcome, Sealed} = wire(Welcome),
+    maps:from_list([
+        {Name, Group}
+     || Name := {KeyPackage, Private} <- Offered,
+        {ok, Group} <- [taken_in(Sealed, KeyPackage, Private, Known)]
+    ]).
+
+taken_in(Welcome, KeyPackage, Private, Known) ->
+    case fuin_group:join(Welcome, KeyPackage, Private, Known) of
+        {ok, Group} -> {ok, Group};
+        {error, not_for_me} -> none
+    end.
