@@ -8,3 +8,7 @@ doc/
 bom.xml
 interop/ts-mls/node_modules/
 interop/ts-mls/run/
+interop/mlswg/upstream/
+interop/mlswg/run/
+interop/mlswg/_checkouts/
+interop/mlswg/src/mls_client_*.erl

@@ -1,0 +1,25 @@
+{
+  "scripts": {
+    "all_together_without_resumption": [
+      {"action": "createGroup", "actor": "alice", "members": ["bob"]},
+      {"action": "createKeyPackage", "actor": "charlie1"},
+      {"action": "createKeyPackage", "actor": "charlie2"},
+      {"action": "addProposal", "actor": "alice", "keyPackage": 1},
+      {"action": "addProposal", "actor": "alice", "keyPackage": 2},
+      {"action": "fullCommit", "actor": "alice", "byReference": [3, 4], "members": ["bob"], "joiners": ["charlie1", "charlie2"]},
+      {"action": "createKeyPackage", "actor": "charlie3"},
+      {"action": "installExternalPSK", "clients": ["alice", "bob", "charlie2", "charlie3"]},
+      {"action": "installExternalPSK", "clients": ["alice", "bob", "charlie2", "charlie3"]},
+      {"action": "addProposal", "actor": "bob", "keyPackage": 6},
+      {"action": "removeProposal", "actor": "bob", "removed": "charlie1"},
+      {"action": "groupContextExtensionsProposal", "actor": "bob", "extensions": [{"extension_type": 3, "extension_data": "AAAA"}]},
+      {"action": "externalPSKProposal", "actor": "bob", "pskID": 7},
+      {"action": "updateProposal", "actor": "bob"},
+      {"action": "fullCommit", "actor": "alice", "byReference": [9, 10, 11, 12, 13], "byValue": [{"proposalType": "externalPSK", "pskID": 8}], "members": ["bob", "charlie2"], "joiners": ["charlie3"], "force_path": true},
+      {"action": "protect", "actor": "charlie3", "authenticatedData": "after", "plaintext": "all together"},
+      {"action": "unprotect", "actor": "alice", "ciphertext": 15},
+      {"action": "unprotect", "actor": "bob", "ciphertext": 15},
+      {"action": "unprotect", "actor": "charlie2", "ciphertext": 15}
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+case filelib:is_dir(filename:join([filename:dirname(SCRIPT), "_checkouts", "fuin", "src"])) of
+    true ->
+        CONFIG;
+    false ->
+        io:format(
+            standard_error,
+            "run interop/mlswg/run.sh first: it links fuin in as _checkouts/fuin~n",
+            []
+        ),
+        halt(1)
+end.
