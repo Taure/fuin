@@ -41,4 +41,6 @@ elp eqwalize-all
 - `test/fuin_vectors.erl` loads a vector file by name
 - `scripts/vectors.sh` fetches the vectors; the commit is pinned inside it
 - `interop/ts-mls/` swaps messages with ts-mls in a container; `run.sh` runs it
+- `interop/mlswg/` the client for the working group's interop harness, a
+  rebar3 project of its own with dependencies (ADR 0004); `run.sh` runs it
 - `docs/adr/` decisions

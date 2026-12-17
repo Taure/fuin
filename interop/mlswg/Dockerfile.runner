@@ -1,0 +1,18 @@
+FROM golang:1.24-alpine@sha256:8bee1901f1e530bfb4a7850aa7a479d17ae3a18beb6e09064ed54cfd245b7191 AS build
+
+RUN apk add --no-cache protoc
+RUN go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.33.0 \
+    && go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.3.0
+
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY upstream/interop interop
+RUN protoc --go_out=interop/proto --go_opt=paths=source_relative \
+        --go-grpc_out=interop/proto --go-grpc_opt=paths=source_relative \
+        -I interop/proto mls_client.proto
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /test-runner ./interop/test-runner
+
+FROM scratch
+COPY --from=build /test-runner /test-runner
+USER 65534:65534
+ENTRYPOINT ["/test-runner"]

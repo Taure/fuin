@@ -6,9 +6,9 @@ Messaging Layer Security ([RFC 9420](https://www.rfc-editor.org/rfc/rfc9420)) in
 
 Pre-alpha. It passes the working group's test vectors for all seven cipher
 suites, and it exchanges messages with ts-mls on all seven, with ts-mls's
-ECDSA keys rewritten for three of them. It has not been audited, and it has not
-been run through the working group's interop harness. Do not protect real
-traffic with it.
+ECDSA keys rewritten for three of them. It runs behind the working group's
+interop harness, so far only against itself. It has not been audited. Do not
+protect real traffic with it.
 
 ## Use
 
@@ -76,6 +76,14 @@ interop/ts-mls/run.sh
 runs a scenario against [ts-mls](https://github.com/LukaJCB/ts-mls), both
 ways, on every cipher suite. Both sides run in containers, so it needs Docker.
 See [interop/ts-mls](https://github.com/Taure/fuin/tree/main/interop/ts-mls).
+
+```sh
+interop/mlswg/run.sh
+```
+
+runs the working group's interop scenarios against fuin through its gRPC
+harness, also in containers. See
+[interop/mlswg](https://github.com/Taure/fuin/tree/main/interop/mlswg).
 
 ## Licence
 

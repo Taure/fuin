@@ -1,0 +1,4 @@
+*
+!upstream/interop
+!go.mod
+!go.sum
