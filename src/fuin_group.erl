@@ -1266,13 +1266,13 @@ leafed(_, _, _, undefined) ->
 leafed(Group, #{rules := Rules, tree := Tree}, Sender, #{leaf_node := Leaf}) ->
     #{suite := Suite, context := #{group_id := GroupId}} = Group,
     #{signature_key := Key} = Leaf,
-    Others = [
+    Taken = [
         Index
      || {Index, #{signature_key := Held}} <- fuin_tree:members(Tree), Held =:= Key, Index =/= Sender
     ],
     maybe
         ok ?= fuin_leaf_node:suits(Suite, Leaf, commit, Rules),
-        ok ?= check(Others =:= [], duplicate_key),
+        ok ?= check(Taken =:= [], duplicate_key),
         check(fuin_leaf_node:verify(Suite, Leaf, {GroupId, Sender}), signature)
     end.
 
