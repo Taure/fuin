@@ -1,0 +1,10 @@
+{application, fuin, [
+    {description, "Messaging Layer Security (RFC 9420) in pure Erlang"},
+    {vsn, "git"},
+    {registered, []},
+    {applications, [kernel, stdlib, crypto]},
+    {env, []},
+    {modules, []},
+    {licenses, ["Apache-2.0"]},
+    {links, [{"GitHub", "https://github.com/Taure/fuin"}]}
+]}.

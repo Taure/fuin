@@ -1,0 +1,39 @@
+# fuin
+
+Messaging Layer Security (RFC 9420) in pure Erlang. Private until stage 3 of
+ADR 0001 passes.
+
+## Rules
+
+- Read `docs/adr/` first. A later ADR outranks anything written here.
+- OTP `crypto` only. No dependencies, no NIFs.
+- No processes, ETS, `persistent_term`, process dictionary or application env
+  in `src/`. Functions take state and return state.
+- Never write a cryptographic primitive. HKDF and HPKE are compositions of
+  `crypto` calls, checked against RFC vectors.
+- A stage is done when its vector files pass, not before. Never skip a vector
+  silently: a suite or feature that is not supported is filtered by name, in
+  the test, where it can be read.
+- Secrets never appear in error terms, exceptions or logs. The library does
+  not log.
+- Compare tags, MACs and hashes with `crypto:hash_equals/2`.
+- Every PR runs the Taure gate, with `beam-security-reviewer` as a standing
+  step.
+
+## Commands
+
+```sh
+scripts/vectors.sh   # once, and after the pinned commit changes
+rebar3 eunit
+rebar3 fmt
+rebar3 xref
+rebar3 dialyzer
+elp eqwalize-all
+```
+
+## Layout
+
+- `src/` the library
+- `test/fuin_vectors.erl` loads a vector file by name
+- `scripts/vectors.sh` fetches the vectors; the commit is pinned inside it
+- `docs/adr/` decisions
