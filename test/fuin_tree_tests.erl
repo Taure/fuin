@@ -724,8 +724,34 @@ place_test_() ->
             built([A, parent(~"p", [1]), {leaf, leaf(~"c")}, parent(~"r", [])]),
             fuin_tree:place(Tree, 1, leaf(~"c"))
         ),
-        ?_assertError(function_clause, fuin_tree:place(Tree, 2, leaf(~"c"))),
-        ?_assertError(function_clause, fuin_tree:place(Tree, 4, leaf(~"c")))
+        ?_assertEqual(
+            built([A, parent(~"p", [1]), {leaf, leaf(~"b")}, parent(~"r", []), {leaf, leaf(~"c")}]),
+            fuin_tree:place(Tree, 2, leaf(~"c"))
+        ),
+        ?_assertError(function_clause, fuin_tree:place(Tree, 4, leaf(~"c"))),
+        ?_assertError(function_clause, fuin_tree:place(Tree, -1, leaf(~"c")))
+    ].
+
+%% Room for one more: a blank leaf if there is one, the leftmost, and a tree
+%% twice as wide if not. Nothing else in the tree changes.
+room_test_() ->
+    A = {leaf, leaf(~"a")},
+    B = {leaf, leaf(~"b")},
+    Full = built([A, parent(~"p", []), B]),
+    Holed = built([
+        A, parent(~"p", []), B, parent(~"r", []), undefined, undefined, {leaf, leaf(~"d")}
+    ]),
+    {Leaf, Grown} = fuin_tree:room(Full),
+    [
+        ?_assertEqual(2, Leaf),
+        ?_assertEqual(4, fuin_tree:leaves(Grown)),
+        ?_assertEqual(fuin_tree:to_nodes(Full), fuin_tree:to_nodes(Grown)),
+        ?_assertEqual({2, Holed}, fuin_tree:room(Holed)),
+        ?_assertEqual({0, fuin_tree:remove(Full, 0)}, fuin_tree:room(fuin_tree:remove(Full, 0))),
+        ?_assertEqual({1, 2}, begin
+            {Next, Tree} = fuin_tree:room(fuin_tree:new(leaf(~"a"))),
+            {Next, fuin_tree:leaves(Tree)}
+        end)
     ].
 
 path_copied_test() ->

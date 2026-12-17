@@ -57,6 +57,15 @@ epochs(#{id := Id} = Suite, GroupId, Init, [{Number, E} | Rest]) ->
     ),
     {Public, _} = fuin_key_schedule:external_key_pair(Suite, External),
     ?assertEqual(fuin_vectors:hex(E, ~"external_pub"), Public),
+    {ok, KemOutput, Way} = fuin_key_schedule:init_to(Suite, Public),
+    ?assertEqual(fuin_suite:nh(Suite), byte_size(Way)),
+    ?assertEqual({ok, Way}, fuin_key_schedule:init_from(Suite, External, KemOutput)),
+    ?assertNotEqual({ok, Way}, fuin_key_schedule:init_from(Suite, Next, KemOutput)),
+    ?assertEqual({error, invalid_key}, fuin_key_schedule:init_from(Suite, External, <<>>)),
+    ?assertEqual({error, invalid_key}, fuin_key_schedule:init_to(Suite, <<>>)),
+    ?assertError(
+        badarg, apply(fuin_key_schedule, init_from, [Suite, not_a_secret, KemOutput])
+    ),
     X = fuin_vectors:map(E, ~"exporter"),
     ?assertEqual(
         fuin_vectors:hex(X, ~"secret"),

@@ -13,13 +13,14 @@ What it does:
 - Add, Update, Remove, PreSharedKey and GroupContextExtensions proposals from
   members, by reference or inside a commit;
 - commits with and without an update path, and the Welcome for new members;
+- coming into a group by a commit of one's own, from a GroupInfo that a
+  member gives out, and taking such a commit when the caller says so;
 - external PSKs, and resumption PSKs of this group's own recent epochs;
 - handshake messages as PublicMessage or PrivateMessage, application messages
   as PrivateMessage.
 
-What it refuses: proposals from outside the group, external commits, ReInit,
-branching, X.509 credentials, and a group context extension that is not one
-RFC 9420 defines.
+What it refuses: proposals from outside the group, ReInit, branching, X.509
+credentials, and a group context extension that is not one RFC 9420 defines.
 
 What is left to the caller:
 
@@ -43,6 +44,8 @@ and a nonce twice.
 -export([
     create/5,
     join/4,
+    enter/4,
+    info/2,
     handle/3,
     propose/3,
     commit/2,
@@ -62,6 +65,8 @@ and a nonce twice.
     t/0,
     create_options/0,
     join_options/0,
+    enter_options/0,
+    info_options/0,
     handle_options/0,
     propose_options/0,
     commit_options/0,
@@ -77,6 +82,7 @@ and a nonce twice.
 
 -type held() :: #{
     init := binary(),
+    external := binary(),
     sender_data := binary(),
     exporter := binary(),
     membership := binary(),
@@ -139,11 +145,41 @@ refuses as too large, the others move on with.
 }.
 
 -doc """
+- `proposals`: what the commit holds besides the way in: `{psk, Id}` for an
+  external PSK, and at most one `{remove, Leaf}`, for the leaf this member had
+  before;
+- `psks`: the external PSKs the caller holds, by id;
+- `tree`: the ratchet tree, when the GroupInfo does not carry it;
+- `aad`: data that is authenticated and sent in the clear;
+- `max_leaves`, `max_proposals`, `kept_epochs`: as for `create/5`.
+""".
+-type enter_options() :: #{
+    proposals => [{psk, Id :: binary()} | {remove, Leaf :: fuin_wire:u32()}],
+    psks => #{binary() => binary()},
+    tree => fuin_wire:ratchet_tree(),
+    aad => binary(),
+    max_leaves => pos_integer(),
+    max_proposals => pos_integer(),
+    kept_epochs => pos_integer()
+}.
+
+-doc "`ratchet_tree`: `false` leaves the tree out of the GroupInfo.".
+-type info_options() :: #{ratchet_tree => boolean()}.
+
+-doc """
 - `psks`: the external PSKs the caller holds, by id;
 - `now`: seconds since 1970, to hold the lifetime of a key package that a
-  commit adds against.
+  commit adds against;
+- `external`: `true` takes a commit from someone who comes in with it, see
+  `enter/4`. It is refused unless said: who may come in that way, and whose
+  leaf they may take, is for the caller to decide before the call. The
+  credential to judge is in the leaf node of the commit's path.
 """.
--type handle_options() :: #{psks => #{binary() => binary()}, now => fuin_wire:u64()}.
+-type handle_options() :: #{
+    psks => #{binary() => binary()},
+    now => fuin_wire:u64(),
+    external => boolean()
+}.
 
 -doc """
 - `now`: seconds since 1970, to hold the lifetime of a key package that is
@@ -199,16 +235,23 @@ member.
     | {extensions, [fuin_wire:extension()]}.
 
 -doc """
-What a message was. After `{removed, By}` the group that comes back is the old
-one: it can still open late messages of its epoch and nothing else. A member
-who is removed cannot check the commit past its signature and its proposals,
-so `removed` is what a member of the group claimed, and stands only if the
-group goes on without this member.
+What a message was. `{entered, Leaf, Replaced}` is a commit by someone who
+came in with it and now has that leaf, and `Replaced` the leaf it removed, if
+it removed one: look both up with `members/1`, in the group that comes back
+and in the one that went in.
+
+After `{removed, By}` the group that comes back is the old one: it can still
+open late messages of its epoch and nothing else. A member who is removed
+cannot check the commit past its signature and its proposals, so `removed` is
+what a member of the group claimed, or someone who came in by the commit and
+whose leaf `By` then is, and stands only if the group goes on without this
+member.
 """.
 -type event() ::
     {application, Sender :: fuin_wire:u32(), Data :: binary()}
     | {proposal, Sender :: fuin_wire:u32(), Ref :: binary()}
     | {commit, Sender :: fuin_wire:u32()}
+    | {entered, Leaf :: fuin_wire:u32(), Replaced :: fuin_wire:u32() | undefined}
     | {removed, By :: fuin_wire:u32()}.
 
 -type reason() ::
@@ -251,6 +294,7 @@ group goes on without this member.
     | unmerged_leaves
     | tree_hash
     | signer
+    | external_pub
     | not_a_member
     | staged
     | nothing.
@@ -387,6 +431,218 @@ join(Welcome, KeyPackage, Private, Opts) ->
         error:_ -> error(badarg)
     end.
 
+-doc """
+Comes into a group from its GroupInfo, by a commit of this member's own,
+section 12.4.3.2: no member has to add it. The key package is not published,
+it only gives the member its leaf. The signature of the GroupInfo, the tree
+against the tree hash and every leaf and parent of the tree are checked as
+for `join/4`. The confirmation tag cannot be: the group refuses the commit if
+the GroupInfo was not that of its current epoch.
+
+The group that comes back is in the epoch the commit begins. It is of use
+only once the delivery service has taken the commit: if it does not, drop the
+group and start over from a newer GroupInfo.
+
+A member who lost its state gets back in this way, with a `{remove, Leaf}` for
+the leaf it had. The key package then needs a signature key other than that
+leaf's only if the leaf stays.
+""".
+-spec enter(
+    fuin_wire:group_info(), fuin_wire:key_package(), fuin_key_package:private(), enter_options()
+) -> {ok, fuin_wire:message(), t()} | {error, reason()}.
+enter(GroupInfo, KeyPackage, Private, Opts) ->
+    try
+        true = known(Opts, [proposals, psks, tree, aad, max_leaves, max_proposals, kept_epochs]),
+        #{cipher_suite := Id, leaf_node := Leaf} = KeyPackage,
+        #{encryption := EncryptionKey, signature := SignatureKey} = Private,
+        Limits = #{leaves := MaxLeaves, proposals := MaxProposals} = limits(Opts),
+        Specs = maps:get(proposals, Opts, []),
+        Removes = [Index || {remove, Index} <- Specs],
+        Names = [Name || {psk, Name} <- Specs, is_binary(Name)],
+        true = length(Specs) =:= length(Removes) + length(Names) andalso length(Removes) =< 1,
+        #{group_context := Context, extensions := Carried, signer := Signer} = GroupInfo,
+        #{
+            cipher_suite := Named,
+            group_id := GroupId,
+            tree_hash := TreeHash,
+            extensions := Extensions
+        } = Context,
+        maybe
+            {ok, Suite} ?= fuin_suite:find(Id),
+            ok ?= check(Named =:= Id, cipher_suite),
+            ok ?= owned(Suite, Leaf, EncryptionKey, SignatureKey),
+            ok ?= check(length(Specs) < MaxProposals, too_many),
+            {ok, Rules} ?= rules(Extensions, undefined),
+            {ok, Nodes} ?= carried(Carried, Opts, MaxLeaves),
+            {ok, Tree} ?= fuin_tree:from_nodes(Nodes, MaxLeaves),
+            {ok, #{signature_key := SignerKey}} ?= member(Tree, Signer, signer),
+            ok ?= check(fuin_welcome:verify(Suite, SignerKey, GroupInfo), signature),
+            ok ?= check(fuin_suite:equal(fuin_tree:hash(Suite, Tree), TreeHash), tree_hash),
+            ok ?= fuin_tree:validate(Suite, Tree, GroupId),
+            ok ?= suited(Suite, Rules, fuin_tree:members(Tree)),
+            {ok, ExternalPub} ?= external_pub(Suite, Carried),
+            ok ?= fuin_leaf_node:suits(Suite, Leaf, key_package, Rules),
+            {ok, Me, Tree1} ?= seated(Tree, Removes, Leaf, MaxLeaves),
+            Ids = [
+                {external, Name, crypto:strong_rand_bytes(fuin_suite:nh(Suite))}
+             || Name <- Names
+            ],
+            ok ?= check(not repeated(Names) andalso whole(Ids), malformed),
+            {ok, Psks} ?= looked_up(Suite, none, Ids, maps:get(psks, Opts, #{})),
+            {ok, KemOutput, Init} ?= fuin_key_schedule:init_to(Suite, ExternalPub),
+            Next = fuin_treekem:encap(
+                Suite,
+                Tree1,
+                #{},
+                Me,
+                Leaf,
+                SignatureKey,
+                provisional(Context, Extensions, <<>>),
+                []
+            ),
+            Proposals =
+                [{proposal, {external_init, KemOutput}}] ++
+                    [{proposal, {remove, Index}} || Index <- Removes] ++
+                    [{proposal, {psk, PskId}} || PskId <- Ids],
+            {Message, Group} = come_in(
+                Suite, GroupInfo, SignatureKey, Me, Init, Next, Proposals, Psks, Limits, Opts
+            ),
+            {ok, Message, Group}
+        else
+            {error, unsupported} -> {error, cipher_suite};
+            {error, Reason} -> {error, Reason}
+        end
+    catch
+        error:_ -> error(badarg)
+    end.
+
+%% The public key of the group that an init secret is sent to, section 8.3.
+external_pub(Suite, Carried) ->
+    maybe
+        [Data] ?= [Data || {4, Data} <- Carried],
+        {ok, Key, <<>>} ?= fuin_codec:decode_vec(Data),
+        true ?= fuin_hpke:valid(Suite, Key),
+        {ok, binary:copy(Key)}
+    else
+        _ -> {error, external_pub}
+    end.
+
+whole(Ids) ->
+    [] =:=
+        [
+            Id
+         || Id <- Ids, fuin_decode:proposal(fuin_encode:proposal({psk, Id})) =/= {ok, {psk, Id}}
+        ].
+
+%% The tree once the leaf that is replaced is out and there is room for the
+%% leaf that comes in, with the place it gets: the leftmost blank one, as an
+%% Add would give it. The leaf has a signature key no member has who stays.
+-spec seated(fuin_tree:t(), [fuin_wire:u32()], fuin_wire:leaf_node(), pos_integer()) ->
+    {ok, fuin_wire:u32(), fuin_tree:t()} | {error, proposals | too_large | duplicate_key}.
+seated(Tree, Removes, #{signature_key := Key}, MaxLeaves) ->
+    maybe
+        {ok, Tree1} ?= removed(Tree, Removes),
+        {Index, Tree2} = fuin_tree:room(Tree1),
+        ok ?= check(fuin_tree:leaves(Tree2) =< MaxLeaves, too_large),
+        Taken = [Held || {_, #{signature_key := Held}} <- fuin_tree:members(Tree2), Held =:= Key],
+        ok ?= check(Taken =:= [], duplicate_key),
+        {ok, Index, Tree2}
+    else
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% The commit of someone who comes in with it, and the group it leaves them
+%% in. The interim transcript hash of the epoch that ends is the one the
+%% GroupInfo gives: it holds the confirmed hash and the tag.
+-spec come_in(
+    fuin_suite:t(),
+    fuin_wire:group_info(),
+    binary(),
+    fuin_wire:u32(),
+    binary(),
+    fuin_treekem:sent(),
+    [fuin_wire:proposal_or_ref()],
+    [{fuin_wire:psk_id(), binary()}],
+    limits(),
+    enter_options()
+) -> {fuin_wire:message(), t()}.
+come_in(Suite, GroupInfo, SignatureKey, Me, Init, Next, Proposals, Psks, Limits, Opts) ->
+    #{group_context := Context, confirmation_tag := Before} = GroupInfo,
+    #{group_id := GroupId, epoch := Epoch, confirmed_transcript_hash := Ended} = Context,
+    #{path := Path, tree := Tree, keys := Keys} = Next,
+    Unconfirmed =
+        #{auth := Auth} = fuin_framing:sign(
+            Suite,
+            SignatureKey,
+            public_message,
+            #{
+                group_id => GroupId,
+                epoch => Epoch,
+                sender => new_member_commit,
+                authenticated_data => maps:get(aad, Opts, <<>>),
+                content => {commit, #{proposals => Proposals, path => Path}}
+            },
+            Context
+        ),
+    Interim = fuin_transcript:interim(Suite, Ended, Before),
+    {Entered, _, _, Secrets} = schedule(Suite, Interim, Init, Unconfirmed, Next, Psks),
+    #{confirmed_transcript_hash := Confirmed} = Entered,
+    #{confirmation := Key} = Secrets,
+    Tag = fuin_key_schedule:confirmation_tag(Suite, Key, Confirmed),
+    Message = fuin_framing:public(
+        Suite, <<>>, Unconfirmed#{auth := Auth#{confirmation_tag := Tag}}, Context
+    ),
+    {
+        {public_message, Message},
+        started(Suite, Entered, Tree, Me, SignatureKey, Keys, Secrets, Tag, [], Limits)
+    }.
+
+-doc """
+The GroupInfo of the epoch the group is in, signed by this member: what
+someone needs to come in by `enter/4`. It holds the key an init secret is
+sent to and, unless `ratchet_tree` is `false`, the tree.
+
+Whoever has it can come into the group, and members who take such commits
+decide whom they take: see `t:handle_options/0`. It is good for this epoch
+only.
+""".
+-spec info(t(), info_options()) -> fuin_wire:message().
+info(Group, Opts) ->
+    try
+        true = known(Opts, [ratchet_tree]),
+        #{suite := Suite, secrets := #{external := External}} = Group,
+        {Public, _} = fuin_key_schedule:external_key_pair(Suite, External),
+        {group_info, group_info(Group, [{4, fuin_codec:encode_vec(Public)}], Opts)}
+    catch
+        error:_ -> error(badarg)
+    end.
+
+%% The GroupInfo of a group, with its tree before the other extensions unless
+%% the caller keeps it out.
+-spec group_info(t(), [fuin_wire:extension()], info_options() | commit_options()) ->
+    fuin_wire:group_info().
+group_info(Group, Others, Opts) ->
+    #{
+        suite := Suite,
+        context := Context,
+        tree := Tree,
+        me := Me,
+        signature_key := SignatureKey,
+        tag := Tag
+    } = Group,
+    Carried =
+        case maps:get(ratchet_tree, Opts, true) of
+            true -> [{2, fuin_encode:ratchet_tree(fuin_tree:to_nodes(Tree))}];
+            false -> []
+        end,
+    fuin_welcome:sign(Suite, SignatureKey, #{
+        group_context => Context,
+        extensions => Carried ++ Others,
+        confirmation_tag => Tag,
+        signer => Me,
+        signature => <<>>
+    }).
+
 %% Both private keys are the ones the leaf names. A signature key that is not
 %% would make a member nobody can hear.
 owned(Suite, #{encryption_key := Public, signature_key := Verifier}, Private, SignatureKey) ->
@@ -430,7 +686,7 @@ shared(_, _, Keys, _, _, undefined) ->
 shared(Suite, Tree, Keys, Me, Signer, PathSecret) ->
     fuin_treekem:join(Suite, Tree, Keys, Me, Signer, PathSecret).
 
--spec limits(create_options() | join_options()) -> limits().
+-spec limits(create_options() | join_options() | enter_options()) -> limits().
 limits(Opts) ->
     Leaves = maps:get(max_leaves, Opts, ?MAX_LEAVES),
     Proposals = maps:get(max_proposals, Opts, ?MAX_PROPOSALS),
@@ -459,6 +715,7 @@ started(Suite, Context, Tree, Me, SignatureKey, Keys, Secrets, Tag, Earlier, Lim
     #{epoch := Epoch, confirmed_transcript_hash := Confirmed} = Context,
     #{
         init := Init,
+        external := External,
         sender_data := SenderData,
         encryption := Encryption,
         exporter := Exporter,
@@ -476,6 +733,7 @@ started(Suite, Context, Tree, Me, SignatureKey, Keys, Secrets, Tag, Earlier, Lim
         keys => Keys,
         secrets => #{
             init => Init,
+            external => External,
             sender_data => SenderData,
             exporter => Exporter,
             membership => Membership,
@@ -524,14 +782,20 @@ commit is checked in full and moves the group to the next epoch. A commit that
 was made here and comes back from the delivery service as a PublicMessage
 moves the group to what was staged; one sent as a PrivateMessage cannot be
 opened by its sender, so use `merge/1`.
+
+A commit by someone who comes in with it is taken only with `external`. It is
+checked like any other, and for what section 12.4.3.2 lets it hold: the way
+in, PSKs, and one Remove at most. Whether its sender may be in the group is
+not checked here.
 """.
 -spec handle(t(), fuin_wire:message(), handle_options()) ->
     {ok, event(), t()} | {error, reason()}.
 handle(Group, Message, Opts) ->
     try
-        true = known(Opts, [psks, now]),
+        true = known(Opts, [psks, now, external]),
+        true = is_boolean(maps:get(external, Opts, false)),
         maybe
-            {ok, Signed, Group1} ?= opened(Group, Message),
+            {ok, Signed, Group1} ?= opened(Group, Message, Opts),
             taken(Group1, Signed, Opts)
         else
             {error, Reason} -> {error, Reason}
@@ -540,7 +804,7 @@ handle(Group, Message, Opts) ->
         error:_ -> error(badarg)
     end.
 
-opened(Group, {public_message, #{content := #{sender := {member, Leaf}}} = Message}) ->
+opened(Group, {public_message, #{content := #{sender := {member, Leaf}}} = Message}, _) ->
     #{suite := Suite, context := Context, tree := Tree, secrets := #{membership := Key}} = Group,
     maybe
         {ok, #{signature_key := PublicKey}} ?= member(Tree, Leaf, sender),
@@ -549,9 +813,27 @@ opened(Group, {public_message, #{content := #{sender := {member, Leaf}}} = Messa
     else
         {error, Reason} -> {error, Reason}
     end;
-opened(_, {public_message, _}) ->
+opened(
+    Group,
+    {public_message,
+        #{content := #{sender := new_member_commit, content := {commit, Commit}}} = Message},
+    Opts
+) ->
+    %% The key is the one the commit brings: the signature shows no more than
+    %% that whoever sent the commit holds it.
+    #{suite := Suite, context := Context} = Group,
+    maybe
+        ok ?= check(maps:get(external, Opts, false), unsupported),
+        #{path := #{leaf_node := #{signature_key := PublicKey}}} ?= Commit,
+        {ok, Signed} ?= fuin_framing:check_public(Suite, <<>>, PublicKey, Message, Context),
+        {ok, Signed, Group}
+    else
+        #{} -> {error, path};
+        {error, Reason} -> {error, Reason}
+    end;
+opened(_, {public_message, _}, _) ->
     {error, sender};
-opened(Group, {private_message, Message}) ->
+opened(Group, {private_message, Message}, _) ->
     #{
         suite := Suite,
         context := #{group_id := GroupId, epoch := Epoch} = Context,
@@ -572,9 +854,13 @@ opened(Group, {private_message, Message}) ->
         #{} -> {error, epoch};
         {error, Reason} -> {error, Reason}
     end;
-opened(_, _) ->
+opened(_, _, _) ->
     {error, message}.
 
+taken(
+    Group, #{content := #{sender := new_member_commit, content := {commit, Commit}}} = Signed, Opts
+) ->
+    admitted(Group, Signed, Commit, Opts);
 taken(Group, #{content := #{sender := {member, Sender}, content := Content}} = Signed, Opts) ->
     #{me := Me, staged := Staged} = Group,
     case Content of
@@ -628,10 +914,90 @@ advanced(Group, Sender, Signed, #{proposals := Proposals, path := Path}, Opts) -
         false ?= lists:member(Me, Removed),
         {ok, Psks} ?= psks(Group, Removed, Ids, maps:get(psks, Opts, #{})),
         {ok, Next} ?= received(Group, Change, Sender, Path),
-        {ok, Group1} ?= entered(Group, Signed, Change, Next, Psks),
+        #{secrets := #{init := Init}} = Group,
+        {ok, Group1} ?= entered(Group, Init, Signed, Change, Next, Psks),
         {ok, {commit, Sender}, Group1}
     else
         true -> {ok, {removed, Sender}, Group};
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% Section 12.4.3.2: a commit by someone who comes in with it. The init
+%% secret is the one its ExternalInit stands for, not the one of the epoch.
+admitted(Group, Signed, #{proposals := Proposals, path := Path}, Opts) ->
+    maybe
+        ok ?= bounded(Group, Proposals),
+        {ok, KemOutput, Removes, Ids} ?= outside(Proposals),
+        {ok, Sender, Change} ?= brought(Group, Removes, Ids, Path),
+        ok ?= leafed(Group, Change, Sender, Path),
+        let_in(Group, Signed, KemOutput, Sender, Change, Path, Opts)
+    else
+        {error, Reason} -> {error, Reason}
+    end.
+
+let_in(Group, Signed, KemOutput, Sender, Change, Path, Opts) ->
+    #{suite := Suite, me := Me, secrets := #{external := External}} = Group,
+    #{removed := Removed, ids := Ids} = Change,
+    maybe
+        false ?= lists:member(Me, Removed),
+        {ok, Psks} ?= psks(Group, Removed, Ids, maps:get(psks, Opts, #{})),
+        {ok, Init} ?= fuin_key_schedule:init_from(Suite, External, KemOutput),
+        {ok, Next} ?= received(Group, Change, Sender, Path),
+        {ok, Group1} ?= entered(Group, Init, Signed, Change, Next, Psks),
+        {ok, {entered, Sender, replaced(Removed)}, Group1}
+    else
+        true -> {ok, {removed, Sender}, Group};
+        {error, Reason} -> {error, Reason}
+    end.
+
+replaced([]) -> undefined;
+replaced([Leaf]) -> Leaf.
+
+%% What a commit from outside may hold: one ExternalInit, one Remove at most
+%% and PSKs, all of them in the commit itself. Someone outside cannot tell
+%% whether a proposal that waits is valid.
+-spec outside([fuin_wire:proposal_or_ref()]) ->
+    {ok, binary(), [fuin_wire:u32()], [fuin_wire:psk_id()]} | {error, proposals}.
+outside(Proposals) ->
+    Removes = [Leaf || {proposal, {remove, Leaf}} <- Proposals],
+    Ids = [Id || {proposal, {psk, Id}} <- Proposals],
+    case [KemOutput || {proposal, {external_init, KemOutput}} <- Proposals] of
+        [KemOutput] when
+            length(Removes) =< 1, length(Proposals) =:= 1 + length(Removes) + length(Ids)
+        ->
+            case repeated(Ids) of
+                false -> {ok, KemOutput, Removes, Ids};
+                true -> {error, proposals}
+            end;
+        _ ->
+            {error, proposals}
+    end.
+
+%% What `changed/4` gives for a commit of a member, for one from outside: the
+%% tree with the leaf that is replaced taken out and room made for the one
+%% that comes in. The update path sets that leaf and everything above it. A
+%% leaf that replaces another has a key of its own, as an Update would have.
+brought(Group, Removes, Ids, #{leaf_node := Leaf}) ->
+    #{
+        context := #{extensions := Extensions},
+        tree := Tree,
+        limits := #{leaves := MaxLeaves}
+    } = Group,
+    #{encryption_key := Key} = Leaf,
+    Old = [Held || Index <- Removes, {ok, Held} <- [fuin_tree:key(Tree, 2 * Index)]],
+    maybe
+        {ok, Rules} ?= rules(Extensions, undefined),
+        {ok, Sender, Tree1} ?= seated(Tree, Removes, Leaf, MaxLeaves),
+        ok ?= check(not lists:member(Key, Old), duplicate_key),
+        {ok, Sender, #{
+            tree => Tree1,
+            extensions => Extensions,
+            rules => Rules,
+            added => [{Sender, Leaf}],
+            removed => Removes,
+            ids => Ids
+        }}
+    else
         {error, Reason} -> {error, Reason}
     end.
 
@@ -690,14 +1056,15 @@ changed(Group, Committer, List, Now) ->
     Adds = [KeyPackage || {_, {add, KeyPackage}} <- List],
     Ids = [Id || {_, {psk, Id}} <- List],
     Replaced = [Extensions || {_, {group_context_extensions, Extensions}} <- List],
-    Other = [Kind || {_, {Kind, _}} <- List, Kind =:= reinit orelse Kind =:= external_init],
+    Reinits = [Kind || {_, {reinit = Kind, _}} <- List],
+    Ways = [Kind || {_, {external_init = Kind, _}} <- List],
     Targets = [Sender || {Sender, _} <- Updates] ++ Removes,
     maybe
-        ok ?= check(Other =:= [], unsupported),
+        ok ?= check(Reinits =:= [], unsupported),
         ok ?=
             check(
                 not lists:member(Committer, Targets) andalso not repeated(Targets) andalso
-                    not repeated(Ids) andalso length(Replaced) =< 1,
+                    not repeated(Ids) andalso length(Replaced) =< 1 andalso Ways =:= [],
                 proposals
             ),
         Extensions =
@@ -892,8 +1259,8 @@ unchanged(Old, New, Index) ->
     end.
 
 %% The context and the secrets of the epoch a commit begins.
-schedule(Group, Signed, #{context := Provisional, commit_secret := CommitSecret}, Psks) ->
-    #{suite := Suite, interim := Interim, secrets := #{init := Init}} = Group,
+schedule(Suite, Interim, Init, Signed, Next, Psks) ->
+    #{context := Provisional, commit_secret := CommitSecret} = Next,
     Confirmed = fuin_transcript:confirmed(Suite, Interim, Signed),
     Context = Provisional#{confirmed_transcript_hash := Confirmed},
     Encoded = fuin_encode:group_context(Context),
@@ -901,16 +1268,17 @@ schedule(Group, Signed, #{context := Provisional, commit_secret := CommitSecret}
     Joiner = fuin_key_schedule:joiner(Suite, Init, CommitSecret, Encoded),
     {Context, Joiner, PskSecret, fuin_key_schedule:epoch(Suite, Joiner, PskSecret, Encoded)}.
 
-entered(Group, Signed, Change, #{tree := Tree, keys := Keys} = Next, Psks) ->
+entered(Group, Init, Signed, Change, #{tree := Tree, keys := Keys} = Next, Psks) ->
     #{
         suite := Suite,
+        interim := Interim,
         me := Me,
         signature_key := SignatureKey,
         resumption := Resumption,
         limits := Limits
     } = Group,
     #{auth := #{confirmation_tag := Tag}} = Signed,
-    {Context, _, _, Secrets} = schedule(Group, Signed, Next, Psks),
+    {Context, _, _, Secrets} = schedule(Suite, Interim, Init, Signed, Next, Psks),
     #{confirmed_transcript_hash := Confirmed} = Context,
     #{confirmation := Key} = Secrets,
     case
@@ -1357,8 +1725,10 @@ first(_, _) -> [].
 committed(Group, Change, Psks, Proposals, Pathed, Dropped, Opts) ->
     #{
         suite := Suite,
+        interim := Interim,
         me := Me,
         signature_key := SignatureKey,
+        secrets := #{init := Init},
         resumption := Resumption,
         limits := Limits
     } = Group,
@@ -1368,7 +1738,9 @@ committed(Group, Change, Psks, Proposals, Pathed, Dropped, Opts) ->
         #{auth := Auth} = signed(
             Group, {commit, #{proposals => Proposals, path => maps:get(path, Next)}}, Opts
         ),
-    {Context, Joiner, PskSecret, Secrets} = schedule(Group, Unconfirmed, Next, Psks),
+    {Context, Joiner, PskSecret, Secrets} = schedule(
+        Suite, Interim, Init, Unconfirmed, Next, Psks
+    ),
     #{confirmed_transcript_hash := Confirmed} = Context,
     #{confirmation := Key} = Secrets,
     Tag = fuin_key_schedule:confirmation_tag(Suite, Key, Confirmed),
@@ -1402,26 +1774,8 @@ made_path(Group, Change, false) ->
 welcome(_, _, _, _, [], _, _) ->
     undefined;
 welcome(Staged, Joiner, PskSecret, Psks, Added, PathSecrets, Opts) ->
-    #{
-        suite := Suite,
-        context := Context,
-        tree := Tree,
-        me := Me,
-        signature_key := SignatureKey,
-        tag := Tag
-    } = Staged,
-    Carried =
-        case maps:get(ratchet_tree, Opts, true) of
-            true -> [{2, fuin_encode:ratchet_tree(fuin_tree:to_nodes(Tree))}];
-            false -> []
-        end,
-    GroupInfo = fuin_welcome:sign(Suite, SignatureKey, #{
-        group_context => Context,
-        extensions => Carried,
-        confirmation_tag => Tag,
-        signer => Me,
-        signature => <<>>
-    }),
+    #{suite := Suite, tree := Tree} = Staged,
+    GroupInfo = group_info(Staged, [], Opts),
     Leaves = fuin_tree:leaves(Tree),
     Members = [
         {KeyPackage, lowest(fuin_tree_math:direct_path(2 * Index, Leaves), PathSecrets)}

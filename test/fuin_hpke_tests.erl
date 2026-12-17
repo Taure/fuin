@@ -6,7 +6,7 @@ rfc9180_test_() ->
     [
         {
             integer_to_list(maps:get(suite, V)),
-            [?_test(derive(V)), ?_test(known(V)), ?_test(tampered(V))]
+            [?_test(derive(V)), ?_test(known(V)), ?_test(tampered(V)), ?_test(exported(V))]
         }
      || V <- vectors()
     ].
@@ -50,6 +50,34 @@ tampered(#{suite := Id, sk_r := SkR, enc := Enc, info := Info, aad := Aad, ct :=
     ?assertEqual(
         {error, decrypt},
         fuin_hpke:open(Suite, hex(Enc), hex(SkR), hex(Info), hex(Aad), <<>>)
+    ).
+
+%% The three exports of each vector: no context, one byte, and "TestContext".
+exported(#{suite := Id, sk_r := SkR, pk_r := PkR, enc := Enc, info := Info, exports := Exports}) ->
+    Suite = suite(Id),
+    Contexts = [<<>>, <<0>>, ~"TestContext"],
+    ?assertEqual(
+        [{ok, hex(Value)} || Value <- Exports],
+        [
+            fuin_hpke:export_from(Suite, hex(Enc), hex(SkR), hex(Info), Context, 32)
+         || Context <- Contexts
+        ]
+    ),
+    {ok, Sent, Secret} = fuin_hpke:export_to(Suite, hex(PkR), ~"info", ~"context", 48),
+    ?assertEqual(48, byte_size(Secret)),
+    ?assertEqual(
+        {ok, Secret}, fuin_hpke:export_from(Suite, Sent, hex(SkR), ~"info", ~"context", 48)
+    ),
+    ?assertNotEqual(
+        {ok, Secret}, fuin_hpke:export_from(Suite, Sent, hex(SkR), ~"other", ~"context", 48)
+    ),
+    ?assertNotEqual(
+        {ok, Secret}, fuin_hpke:export_from(Suite, Sent, hex(SkR), ~"info", ~"other", 48)
+    ),
+    Zero = binary:copy(<<0>>, byte_size(Sent)),
+    ?assertEqual({error, invalid_key}, fuin_hpke:export_to(Suite, Zero, <<>>, <<>>, 32)),
+    ?assertEqual(
+        {error, invalid_key}, fuin_hpke:export_from(Suite, Zero, hex(SkR), <<>>, <<>>, 32)
     ).
 
 basics_test_() ->
@@ -244,6 +272,11 @@ vectors() ->
     [
         #{
             suite => 1,
+            exports => [
+                ~"3853fe2b4035195a573ffc53856e77058e15d9ea064de3e59f4961d0095250ee",
+                ~"2e8f0b54673c7029649d4eb9d5e33bf1872cf76d623ff164ac185da9e88c21a5",
+                ~"e9e43065102c3836401bed8c3c3c75ae46be1639869391d62c61f1ec7af54931"
+            ],
             ikm_e => ~"7268600d403fce431561aef583ee1613527cff655c1343f29812e66706df3234",
             pk_e => ~"37fda3567bdbd628e88668c3c8d7e97d1d1253b6d4ea6d44c150f741f1bf4431",
             ikm_r => ~"6db9df30aa07dd42ee5e8181afdb977e538f5e1fec8a06223f33f7013e525037",
@@ -258,6 +291,11 @@ vectors() ->
         },
         #{
             suite => 3,
+            exports => [
+                ~"4bbd6243b8bb54cec311fac9df81841b6fd61f56538a775e7c80a9f40160606e",
+                ~"8c1df14732580e5501b00f82b10a1647b40713191b7c1240ac80e2b68808ba69",
+                ~"5acb09211139c43b3090489a9da433e8a30ee7188ba8b0a9a1ccf0c229283e53"
+            ],
             ikm_e => ~"909a9b35d3dc4713a5e72a4da274b55d3d3821a37e5d099e74a647db583a904b",
             pk_e => ~"1afa08d3dec047a643885163f1180476fa7ddb54c6a8029ea33f95796bf2ac4a",
             ikm_r => ~"1ac01f181fdf9f352797655161c58b75c656a6cc2716dcb66372da835542e1df",
@@ -272,6 +310,11 @@ vectors() ->
         },
         #{
             suite => 2,
+            exports => [
+                ~"5e9bc3d236e1911d95e65b576a8a86d478fb827e8bdfe77b741b289890490d4d",
+                ~"6cff87658931bda83dc857e6353efe4987a201b849658d9b047aab4cf216e796",
+                ~"d8f1ea7942adbba7412c6d431c62d01371ea476b823eb697e1f6e6cae1dab85a"
+            ],
             ikm_e => ~"4270e54ffd08d79d5928020af4686d8f6b7d35dbe470265f1f5aa22816ce860e",
             pk_e =>
                 ~"04a92719c6195d5085104f469a8b9814d5838ff72b60501e2c4466e5e67b325ac98536d7b61a1af4b78e5b7f951c0900be863c403ce65c9bfcb9382657222d18c4",
@@ -289,6 +332,11 @@ vectors() ->
         },
         #{
             suite => 5,
+            exports => [
+                ~"05e2e5bd9f0c30832b80a279ff211cc65eceb0d97001524085d609ead60d0412",
+                ~"fca69744bb537f5b7a1596dbf34eaa8d84bf2e3ee7f1a155d41bd3624aa92b63",
+                ~"f389beaac6fcf6c0d9376e20f97e364f0609a88f1bc76d7328e9104df8477013"
+            ],
             ikm_e =>
                 ~"7f06ab8215105fc46aceeb2e3dc5028b44364f960426eb0d8e4026c2f8b5d7e7a986688f1591abf5ab753c357a5d6f0440414b4ed4ede71317772ac98d9239f70904",
             pk_e =>

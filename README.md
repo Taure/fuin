@@ -7,7 +7,7 @@ Messaging Layer Security ([RFC 9420](https://www.rfc-editor.org/rfc/rfc9420)) in
 Pre-alpha. It passes the working group's test vectors for all seven cipher
 suites, and it exchanges messages with ts-mls on all seven, with ts-mls's
 ECDSA keys rewritten for three of them. Through the working group's interop
-harness it passes 14 of 16 scenarios with mls-rs on all seven suites and with
+harness it passes 19 of 21 scenarios with mls-rs on all seven suites and with
 OpenMLS on the three its client has, and refuses a part of the other two. It
 has not been audited. Do not protect real traffic with it.
 
@@ -40,6 +40,12 @@ went in is used up: sending from it again uses a key twice.
 
 Nothing here knows the time. The lifetime of a key package is checked only by
 a call that is given `now`.
+
+A group can also be come into without a Welcome. A member gives out
+`fuin_group:info/2`, and `fuin_group:enter/4` makes a commit from it that the
+members take with `fuin_group:handle/3` and `external => true`. Who may come
+in that way is for the caller to decide:
+[ADR 0006](docs/adr/0006-external-commits.md).
 
 A message is a term. `fuin_encode:message/1` and `fuin_decode:message/1` take
 it to and from the wire. What the group state does and what it leaves to the

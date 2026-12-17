@@ -1,13 +1,14 @@
 -module(fuin_hpke).
 -moduledoc """
-HPKE, RFC 9180, in base mode with single-shot encryption.
+HPKE, RFC 9180, in base mode: single-shot encryption, and a secret exported
+without encrypting anything.
 
-That is the only part of HPKE that MLS uses. Every key agreement result is
+Those are the only parts of HPKE that MLS uses. Every key agreement result is
 checked before it is used: a public key of the wrong size or form is refused,
 and so is an all-zero shared secret (RFC 9180 section 7.1.4).
 """.
 
--export([derive_key_pair/2, public/2, valid/2, seal/5, open/6]).
+-export([derive_key_pair/2, public/2, valid/2, seal/5, open/6, export_to/5, export_from/6]).
 
 -export_type([key_pair/0]).
 
@@ -129,6 +130,33 @@ open(Suite, Enc, Private, Info, Aad, Ciphertext) ->
         fuin_suite:open(Suite, Key, Nonce, Aad, Ciphertext)
     end.
 
+-doc """
+A secret shared with the owner of a public key, RFC 9180 sections 5.1.1 and
+5.3, and what the owner needs to come to the same secret.
+""".
+-spec export_to(fuin_suite:t(), binary(), binary(), binary(), pos_integer()) ->
+    {ok, Enc :: binary(), Secret :: binary()} | {error, invalid_key}.
+export_to(Suite, Recipient, Info, Context, Length) ->
+    Kem = kem(Suite),
+    {Enc, Ephemeral} = generate(Kem),
+    maybe
+        {ok, Dh} ?= dh(Kem, Recipient, Ephemeral),
+        Shared = shared(Kem, Dh, <<Enc/binary, Recipient/binary>>),
+        {ok, Enc, exported(Suite, Shared, Info, Context, Length)}
+    end.
+
+-doc "Fails for a private key that is the wrong size or out of range.".
+-spec export_from(fuin_suite:t(), binary(), binary(), binary(), binary(), pos_integer()) ->
+    {ok, Secret :: binary()} | {error, invalid_key}.
+export_from(Suite, Enc, Private, Info, Context, Length) ->
+    Kem = kem(Suite),
+    Public = public_key(Kem, Private),
+    maybe
+        {ok, Dh} ?= dh(Kem, Enc, Private),
+        Shared = shared(Kem, Dh, <<Enc/binary, Public/binary>>),
+        {ok, exported(Suite, Shared, Info, Context, Length)}
+    end.
+
 kem(#{kem := Kem}) -> Kem.
 
 generate(Kem) ->
@@ -168,15 +196,23 @@ shared(Kem, Dh, Context) ->
     labeled_expand(Hash, Suite, Prk, ~"shared_secret", Context, fuin_hkdf:nh(Hash)).
 
 schedule(Suite, Shared, Info) ->
+    {Hash, Id, Secret, Context} = scheduled(Suite, Shared, Info),
+    Key = labeled_expand(Hash, Id, Secret, ~"key", Context, fuin_suite:nk(Suite)),
+    Nonce = labeled_expand(Hash, Id, Secret, ~"base_nonce", Context, fuin_suite:nn(Suite)),
+    {Key, Nonce}.
+
+exported(Suite, Shared, Info, Exported, Length) ->
+    {Hash, Id, Secret, Context} = scheduled(Suite, Shared, Info),
+    Exporter = labeled_expand(Hash, Id, Secret, ~"exp", Context, fuin_hkdf:nh(Hash)),
+    labeled_expand(Hash, Id, Exporter, ~"sec", Exported, Length).
+
+scheduled(Suite, Shared, Info) ->
     #{kem := Kem, hash := Hash, aead := Aead} = Suite,
     Id = <<"HPKE", (kem_id(Kem)):16, (kdf_id(Hash)):16, (aead_id(Aead)):16>>,
     PskIdHash = labeled_extract(Hash, Id, <<>>, ~"psk_id_hash", <<>>),
     InfoHash = labeled_extract(Hash, Id, <<>>, ~"info_hash", Info),
     Context = <<0, PskIdHash/binary, InfoHash/binary>>,
-    Secret = labeled_extract(Hash, Id, Shared, ~"secret", <<>>),
-    Key = labeled_expand(Hash, Id, Secret, ~"key", Context, fuin_suite:nk(Suite)),
-    Nonce = labeled_expand(Hash, Id, Secret, ~"base_nonce", Context, fuin_suite:nn(Suite)),
-    {Key, Nonce}.
+    {Hash, Id, labeled_extract(Hash, Id, Shared, ~"secret", <<>>), Context}.
 
 private(Kem, Prk) when Kem =:= x25519; Kem =:= x448 ->
     labeled_expand(kem_hash(Kem), kem_suite(Kem), Prk, ~"sk", <<>>, nsk(Kem));
