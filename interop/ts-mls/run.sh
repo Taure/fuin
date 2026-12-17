@@ -3,8 +3,20 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-image="node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f"
+node_image="node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f"
+erlang_image="erlang:29.1.3-alpine@sha256:3dafa493351d5cb1dba578c0b49219902a665c56e0b4a86ea6b08779902b1a5d"
 user="$(id -u):$(id -g)"
+tag="fuin-interop-$$"
+
+# Both halves run like this and meet in a volume. Nothing on the host reads
+# or writes that volume: a file planted there by a package must not be able
+# to point the host at one of its own.
+sandbox=(
+    --rm --init --network none --read-only --tmpfs /tmp
+    --cap-drop ALL --security-opt no-new-privileges
+    --pids-limit 512 --memory 1g -u "$user"
+    -v "$here":/w:ro -v "$tag":/x -w /w
+)
 
 names=(
     ""
@@ -19,31 +31,46 @@ names=(
 
 if [ "$#" -gt 0 ]; then suites=("$@"); else suites=(1 2 3 4 5 6 7); fi
 
+clean() {
+    docker rm -f "$tag-ts-mls" "$tag-fuin" >/dev/null 2>&1 || true
+    docker volume rm -f "$tag" >/dev/null 2>&1 || true
+}
+trap clean EXIT
+
 (cd "$root" && rebar3 compile)
 
 # The only step with network access. It runs no package code: install scripts
 # are off, and what it fetches is checked against package-lock.json.
-docker run --rm -u "$user" -e npm_config_cache=/tmp/npm -v "$here":/w -w /w "$image" \
+docker run --rm -u "$user" -e npm_config_cache=/tmp/npm -v "$here":/w -w /w "$node_image" \
     npm ci --ignore-scripts --no-audit --no-fund
 
 failed=0
 for id in "${suites[@]}"; do
-    name=${names[$id]:-}
-    if [ -z "$name" ]; then
-        echo "suite $id: unknown"
-        failed=1
-        continue
-    fi
-    dir="$here/run/$id"
-    rm -rf "$dir"
-    mkdir -p "$dir"
+    case $id in
+        [1-7]) ;;
+        *)
+            echo "suite $id: unknown"
+            failed=1
+            continue
+            ;;
+    esac
+    name=${names[$id]}
+    logs="$here/run/$id"
+    rm -rf "$logs"
+    mkdir -p "$logs"
 
-    docker run --rm --network none -u "$user" -v "$here":/w:ro -v "$dir":/x -w /w "$image" \
-        node interop.mjs "$name" /x >"$dir/ts-mls.log" 2>&1 &
+    clean
+    docker volume create "$tag" >/dev/null
+    docker run --rm -v "$tag":/x "$node_image" chown "$user" /x
+
+    timeout 300 docker run --name "$tag-ts-mls" "${sandbox[@]}" "$node_image" \
+        node interop.mjs "$name" /x >"$logs/ts-mls.log" 2>&1 &
     theirs=$!
     ours=0
-    ERL_LIBS="$root/_build/default/lib" escript "$here/interop.escript" "$id" "$dir" \
-        >"$dir/fuin.log" 2>&1 || ours=$?
+    timeout 300 docker run --name "$tag-fuin" "${sandbox[@]}" \
+        -e ERL_LIBS=/lib -e HOME=/tmp \
+        -v "$root/_build/default/lib/fuin/ebin":/lib/fuin/ebin:ro "$erlang_image" \
+        escript interop.escript "$id" /x >"$logs/fuin.log" 2>&1 || ours=$?
     other=0
     wait "$theirs" || other=$?
 
@@ -51,7 +78,7 @@ for id in "${suites[@]}"; do
         echo "suite $id $name: ok"
     else
         echo "suite $id $name: FAILED (fuin $ours, ts-mls $other)"
-        cat "$dir/fuin.log" "$dir/ts-mls.log"
+        cat "$logs/fuin.log" "$logs/ts-mls.log"
         failed=1
     fi
 done
