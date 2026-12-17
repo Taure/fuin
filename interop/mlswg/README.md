@@ -20,7 +20,8 @@ PublicMessage and once as PrivateMessage.
 - `welcome_join`: joining from a Welcome, with and without an update path,
   with an external PSK, and with the ratchet tree sent beside the Welcome.
 - `application`: application messages in order, out of order, and from the
-  epoch before.
+  epoch before. fuin leaves late messages to the caller, so it is the client
+  that keeps the group of the epoch before.
 - `commit`: empty commits, Add, Remove, Update, GroupContextExtensions,
   external PSKs and resumption PSKs, by reference and by value.
 - `together`: our own. Add, Remove, Update, GroupContextExtensions and two
@@ -53,8 +54,13 @@ The runner is the working group's Go code and its dependencies.
 - It runs with a read-only root, no capabilities, limits on memory and
   processes, and a network that holds the fuin container and has no way out.
 - The host gives it the scenarios read-only. It reads what the runner prints,
-  as JSON, and shows it with everything but printable ASCII taken out.
+  up to 64 MB, as JSON. On a failure it shows the logs of both containers
+  with everything but printable ASCII taken out. It reads no file a container
+  can write.
 - The images are pinned by digest.
+
+`run/` holds the secrets of the run: the runner prints every call. They are
+throwaway. Do not upload it as an artifact.
 
 ## The client
 
@@ -68,4 +74,9 @@ rebar3 eunit
 - `fuin_harness_mls` is what each call does with fuin, with no process in it.
 
 `run.sh` links the repository in as `_checkouts/fuin`. Run it once before
-using rebar3 here by hand.
+using rebar3 here by hand: the build stops without the link, so that `fuin`
+is never looked up on Hex. `elp` reads `.elp.toml` here and wants
+`rebar3 as test compile` first.
+
+The client keeps a key package that never joins until the node stops, and
+listens on the loopback address unless told otherwise.

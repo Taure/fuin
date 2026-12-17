@@ -2,9 +2,9 @@
 -mode(compile).
 -compile([warnings_as_errors]).
 
-%% Scenarios of the working group that are left out, and why. A whole file
-%% that is left out is not fetched: branch, external_join, external_proposals,
-%% reinit and deep_random need what ADR 0003 refuses.
+-define(LIMIT, 67108864).
+
+%% Scenarios of the working group that are left out, and why.
 skipped() ->
     Before = "proposes a resumption PSK of an epoch from before a member came in",
     [
@@ -24,6 +24,7 @@ main(["configs", From, To]) ->
     ok;
 main(["check", Config, Result, Count]) ->
     Scripts = scripts(Config),
+    true = map_size(Scripts) > 0,
     Results = scripts(Result),
     Expected = list_to_integer(Count),
     Failures = [
@@ -51,6 +52,7 @@ written(File, From, To) ->
     ok = file:write_file(filename:join(To, Name), json:encode(#{~"scripts" => Kept})).
 
 scripts(Path) ->
+    true = filelib:file_size(Path) =< ?LIMIT,
     {ok, Bin} = file:read_file(Path),
     #{~"scripts" := Scripts} = json:decode(Bin),
     true = is_map(Scripts),

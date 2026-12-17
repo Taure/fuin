@@ -27,10 +27,14 @@ the runner and the scenarios.
    `interop/mlswg/`, with an application `fuin_harness` that depends on fuin
    and on grpcbox. It is not published and nothing in `src/` knows of it. The
    rule of ADR 0001 stands for the library.
-2. **Its dependencies are pinned.** grpcbox and what it pulls in are locked
-   with their hashes in `interop/mlswg/rebar.lock`. The protobuf code is
-   generated at build by `grpcbox_plugin`, pinned by version. The plugin and
-   the generator run on the host, as the plugins of the library do.
+2. **Its dependencies are pinned, its build tools less so.** grpcbox and what
+   it pulls in are locked with their hashes in `interop/mlswg/rebar.lock`.
+   The protobuf code is generated at build by `grpcbox_plugin` and gpb, both
+   pinned by version. rebar3 locks no plugin, so the four small libraries the
+   plugin also asks for float within its ranges, as the plugins of the
+   library do. All of it runs on the host, as those do. `fuin` itself comes
+   from the repository and never from Hex: the build stops if the link to it
+   is missing.
 3. **Nothing of the working group's is in this repository.** `fetch.sh` takes
    the protobuf file, the runner and three scenario files at the commit the
    vectors are pinned to, and checks each against a hash. The generated code
@@ -40,8 +44,11 @@ the runner and the scenarios.
    container from a Go image pinned by digest, and runs with a read-only
    root, no capabilities, and a network that holds fuin and has no way out.
    fuin runs beside it in the same kind of container. The host gives the
-   runner its scenarios read-only and reads what it prints, as JSON, and
-   nothing else.
+   runner its scenarios read-only. It reads what the runner prints, up to
+   64 MB, as JSON. On a failure it shows what the runner and fuin logged,
+   with everything but printable ASCII taken out. It reads no file that a
+   container can write. The compiler for the protobuf file in the build
+   container is whatever Alpine ships for the pinned image.
 5. **What fuin refuses is answered as unimplemented.** External commits and
    the GroupInfo for them, ReInit, branching, and proposals from outside the
    group, as [ADR 0003](0003-group-scope.md) lists them. The scenario files
@@ -57,14 +64,21 @@ the runner and the scenarios.
    time, so lifetimes are checked. A commit is staged and merged when the
    runner says the commit went through. A proposal that the library leaves
    out of a commit is an error here, since the runner asked for it. Late
-   messages are the caller's to deal with: this one keeps the groups of the
-   last two epochs and opens a late application message with the group of
-   its epoch.
-8. **Secrets stay in.** One process owns every group. Its state is taken out
-   of crash reports, an error is the atom the library gave, and a crash is
-   reported as the function it happened in. The private keys of a key
-   package are not handed to the runner, though the protocol has fields for
-   them: no scenario that is run reads them.
+   messages are the caller's to deal with: this one keeps the group of the
+   epoch before and opens a late application message with it. The runner
+   says whether a group's handshake is encrypted, and the client refuses a
+   proposal or a commit that comes the other way, so that the runs with the
+   handshake encrypted are that.
+8. **Secrets stay in.** One process owns every group. An error is the atom
+   the library gave, and a crash is reported as the function it happened in.
+   The state is taken out of status reports, which does not take it out of a
+   stack trace: so no callback of that process can fail with the state as an
+   argument, and a call to it that times out does not carry the request on.
+   The private keys of a key package are not handed to the runner, though
+   the protocol has fields for them: no scenario that is run reads them.
+   What the runner prints does hold secrets of the run, PSKs and exported
+   secrets among them. They are throwaway, and `run/` is not to be uploaded
+   as an artifact all the same.
 
 ## Consequences
 

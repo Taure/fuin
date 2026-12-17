@@ -1,9 +1,9 @@
 {application, fuin_harness, [
     {description, "fuin behind the MLS working group's interop harness"},
     {vsn, "0"},
-    {registered, []},
+    {registered, [fuin_harness_sup, fuin_harness_server]},
     {mod, {fuin_harness_app, []}},
     {applications, [kernel, stdlib, crypto, fuin, ctx, grpcbox]},
-    {env, []},
+    {env, [{port, 50051}, {ip, {127, 0, 0, 1}}]},
     {modules, []}
 ]}.

@@ -55,14 +55,14 @@ group(Suite, Encrypt) ->
         unprotect, #{state_id => Alice, ciphertext => Ciphertext}, I10
     ),
     {#{ciphertext := Late}, I11a} = ok(
-        protect, #{state_id => Alice, authenticated_data => <<>>, plaintext => ~"late"}, I11
+        protect, #{state_id => Alice, authenticated_data => ~"", plaintext => ~"late"}, I11
     ),
     {#{proposal := Update}, I12} = ok(update_proposal, #{state_id => Bob}, I11a),
     {#{proposal := Resumption}, I13} = ok(
         resumption_psk_proposal, #{state_id => Bob, epoch_id => 1}, I12
     ),
     Extensions = [#{extension_type => 3, extension_data => <<0, 0, 0>>}],
-    {#{commit := Commit, welcome := <<>>, ratchet_tree := <<>>}, I14} = ok(
+    {#{commit := Commit, welcome := ~"", ratchet_tree := ~""}, I14} = ok(
         commit,
         #{
             state_id => Alice,
@@ -79,7 +79,7 @@ group(Suite, Encrypt) ->
     {#{state_id := Bob, epoch_authenticator := Next}, I16} = ok(
         handle_commit, #{state_id => Bob, proposal => [Update, Resumption], commit => Commit}, I15
     ),
-    {#{authenticated_data := <<>>, plaintext := ~"late"}, I16a} = ok(
+    {#{authenticated_data := ~"", plaintext := ~"late"}, I16a} = ok(
         unprotect, #{state_id => Bob, ciphertext => Late}, I16
     ),
     {{error, used}, I16a} = fuin_harness_mls:call(
@@ -102,6 +102,138 @@ group(Suite, Encrypt) ->
     ),
     {#{}, I19} = ok(free, #{state_id => Bob}, I18),
     {{error, unknown_id}, I19} = fuin_harness_mls:call(state_auth, #{state_id => Bob}, I19).
+
+wire_test_() ->
+    [
+        ?_test(wire(Encrypt, Ours, Theirs))
+     || {Encrypt, Ours, Theirs} <- [
+            {false, public_message, private_message},
+            {true, private_message, public_message}
+        ]
+    ].
+
+wire(Encrypt, Ours, Theirs) ->
+    {Alice, Bob, I1} = pair(Encrypt, Encrypt),
+    {#{proposal := Proposal}, I2} = ok(update_proposal, #{state_id => Bob}, I1),
+    ?assertMatch({ok, {Ours, _}}, fuin_decode:message(Proposal)),
+    {#{commit := Commit}, I3} = ok(commit, #{state_id => Alice, by_reference => [Proposal]}, I2),
+    ?assertMatch({ok, {Ours, _}}, fuin_decode:message(Commit)),
+    {_, Other, I4} = pair(not Encrypt, not Encrypt),
+    {#{proposal := Wrong}, _} = ok(update_proposal, #{state_id => Other}, I4),
+    ?assertMatch({ok, {Theirs, _}}, fuin_decode:message(Wrong)),
+    ?assertEqual(
+        {{error, wire}, I3},
+        fuin_harness_mls:call(handle_commit, #{state_id => Bob, commit => Wrong}, I3)
+    ),
+    ?assertEqual(
+        {{error, wire}, I3},
+        fuin_harness_mls:call(
+            handle_commit, #{state_id => Bob, proposal => [Wrong], commit => Commit}, I3
+        )
+    ).
+
+external_tree_test() ->
+    Items = fuin_harness_mls:new(),
+    {#{state_id := Alice}, I1} = ok(create_group, group(false), Items),
+    {#{transaction_id := Bob, key_package := KeyPackage}, I2} = ok(
+        create_key_package, #{cipher_suite => 1, identity => ~"bob"}, I1
+    ),
+    Add = #{proposal_type => ~"add", key_package => KeyPackage},
+    {#{welcome := Welcome, ratchet_tree := Tree}, I3} = ok(
+        commit, #{state_id => Alice, by_value => [Add], external_tree => true}, I2
+    ),
+    Join = #{transaction_id => Bob, welcome => Welcome, encrypt_handshake => false},
+    ?assertEqual({{error, no_tree}, I3}, fuin_harness_mls:call(join_group, Join, I3)),
+    {#{state_id := _}, _} = ok(join_group, Join#{ratchet_tree => Tree}, I3).
+
+by_value_test() ->
+    {Alice, Bob, I1} = pair(true, true),
+    {#{}, I2} = ok(store_psk, psk(Alice), I1),
+    {#{}, I3} = ok(store_psk, psk(Bob), I2),
+    {#{transaction_id := _, key_package := KeyPackage}, I4} = ok(
+        create_key_package, #{cipher_suite => 1, identity => ~"carol"}, I3
+    ),
+    {#{commit := Commit}, I5} = ok(
+        commit,
+        #{
+            state_id => Alice,
+            by_value => [
+                #{proposal_type => ~"add", key_package => KeyPackage},
+                #{proposal_type => ~"externalPSK", psk_id => ~"id"}
+            ]
+        },
+        I4
+    ),
+    {#{epoch_authenticator := Next}, I6} = ok(handle_pending_commit, #{state_id => Alice}, I5),
+    {#{epoch_authenticator := Next}, I7} = ok(
+        handle_commit, #{state_id => Bob, commit => Commit}, I6
+    ),
+    {#{commit := Last}, I8} = ok(
+        commit,
+        #{
+            state_id => Bob,
+            by_value => [
+                #{proposal_type => ~"remove", removed_id => ~"carol"},
+                #{proposal_type => ~"resumptionPSK", epoch_id => 2}
+            ]
+        },
+        I7
+    ),
+    {#{epoch_authenticator := End}, I9} = ok(handle_pending_commit, #{state_id => Bob}, I8),
+    {#{epoch_authenticator := End}, I10} = ok(
+        handle_commit, #{state_id => Alice, commit => Last}, I9
+    ),
+    ?assertEqual(
+        {{error, unsupported}, I10},
+        fuin_harness_mls:call(
+            commit, #{state_id => Alice, by_value => [#{proposal_type => ~"reinit"}]}, I10
+        )
+    ),
+    ?assertEqual(
+        {{error, not_a_member}, I10},
+        fuin_harness_mls:call(remove_proposal, #{state_id => Alice, removed_id => ~"carol"}, I10)
+    ).
+
+late_test() ->
+    {Alice, Bob, I1} = pair(false, false),
+    {#{ciphertext := Late}, I2} = ok(
+        protect, #{state_id => Alice, authenticated_data => ~"", plaintext => ~"late"}, I1
+    ),
+    I3 = moved(Alice, Bob, I2),
+    I4 = moved(Alice, Bob, I3),
+    ?assertEqual(
+        {{error, epoch}, I4},
+        fuin_harness_mls:call(unprotect, #{state_id => Bob, ciphertext => Late}, I4)
+    ).
+
+moved(Alice, Bob, Items) ->
+    {#{commit := Commit}, I1} = ok(commit, #{state_id => Alice}, Items),
+    {#{}, I2} = ok(handle_pending_commit, #{state_id => Alice}, I1),
+    {#{}, I3} = ok(handle_commit, #{state_id => Bob, commit => Commit}, I2),
+    I3.
+
+pair(EncryptAlice, EncryptBob) ->
+    {#{state_id := Alice}, I1} = ok(create_group, group(EncryptAlice), fuin_harness_mls:new()),
+    {#{transaction_id := Pending, key_package := KeyPackage}, I2} = ok(
+        create_key_package, #{cipher_suite => 1, identity => ~"bob"}, I1
+    ),
+    Add = #{proposal_type => ~"add", key_package => KeyPackage},
+    {#{welcome := Welcome}, I3} = ok(commit, #{state_id => Alice, by_value => [Add]}, I2),
+    {#{}, I4} = ok(handle_pending_commit, #{state_id => Alice}, I3),
+    {#{state_id := Bob}, I5} = ok(
+        join_group,
+        #{transaction_id => Pending, welcome => Welcome, encrypt_handshake => EncryptBob},
+        I4
+    ),
+    {Alice, Bob, I5}.
+
+group(Encrypt) ->
+    #{
+        group_id => ~"group",
+        cipher_suite => 1,
+        encrypt_handshake => Encrypt,
+        identity => ~"alice"
+    }.
 
 refused_test() ->
     Items = fuin_harness_mls:new(),

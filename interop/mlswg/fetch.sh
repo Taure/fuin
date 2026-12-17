@@ -7,7 +7,6 @@ base="https://raw.githubusercontent.com/mlswg/mls-implementations/${commit}"
 dir="$here/upstream"
 
 files=(
-    go.mod
     interop/proto/mls_client.proto
     interop/test-runner/main.go
     interop/configs/welcome_join.json
@@ -17,7 +16,6 @@ files=(
 
 verify() {
     (cd "$dir" && sha256sum --check --strict --quiet) <<'SUMS'
-ac77e2e64cd49fe4d1bde42e26298f02da28c56ff48b8beaf7fe50a99ea69f31  go.mod
 33af7dce205df83470f420b396541f42874c9bcc73b1cb16fb75899cf1e4c096  interop/proto/mls_client.proto
 cee09ee01cd33733fa8ef2a3c659150ea315f09afa9920c30110b24e42ef3ea2  interop/test-runner/main.go
 6cfa12e2b82fa7f420f388ef94fe7d466d1d46a63d3732e6be85353e31fc91cd  interop/configs/welcome_join.json

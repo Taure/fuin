@@ -44,26 +44,65 @@
 -define(UNIMPLEMENTED, ~"12").
 -define(INTERNAL, ~"13").
 
+-spec name(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 name(Ctx, Request) -> answer(Ctx, name, Request).
+
+-spec supported_ciphersuites(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 supported_ciphersuites(Ctx, Request) -> answer(Ctx, supported_ciphersuites, Request).
+
+-spec create_group(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 create_group(Ctx, Request) -> answer(Ctx, create_group, Request).
+
+-spec create_key_package(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 create_key_package(Ctx, Request) -> answer(Ctx, create_key_package, Request).
+
+-spec join_group(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 join_group(Ctx, Request) -> answer(Ctx, join_group, Request).
+
+-spec state_auth(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 state_auth(Ctx, Request) -> answer(Ctx, state_auth, Request).
+
+-spec export(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 export(Ctx, Request) -> answer(Ctx, export, Request).
+
+-spec protect(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 protect(Ctx, Request) -> answer(Ctx, protect, Request).
+
+-spec unprotect(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 unprotect(Ctx, Request) -> answer(Ctx, unprotect, Request).
+
+-spec store_psk(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 store_psk(Ctx, Request) -> answer(Ctx, store_psk, Request).
+
+-spec add_proposal(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 add_proposal(Ctx, Request) -> answer(Ctx, add_proposal, Request).
+
+-spec update_proposal(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 update_proposal(Ctx, Request) -> answer(Ctx, update_proposal, Request).
+
+-spec remove_proposal(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 remove_proposal(Ctx, Request) -> answer(Ctx, remove_proposal, Request).
+
+-spec external_psk_proposal(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 external_psk_proposal(Ctx, Request) -> answer(Ctx, external_psk_proposal, Request).
+
+-spec resumption_psk_proposal(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 resumption_psk_proposal(Ctx, Request) -> answer(Ctx, resumption_psk_proposal, Request).
+
+-spec group_context_extensions_proposal(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 group_context_extensions_proposal(Ctx, Request) ->
     answer(Ctx, group_context_extensions_proposal, Request).
+
+-spec commit(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 commit(Ctx, Request) -> answer(Ctx, commit, Request).
+
+-spec handle_commit(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 handle_commit(Ctx, Request) -> answer(Ctx, handle_commit, Request).
+
+-spec handle_pending_commit(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 handle_pending_commit(Ctx, Request) -> answer(Ctx, handle_pending_commit, Request).
+
+-spec free(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 free(Ctx, Request) -> answer(Ctx, free, Request).
 
 -spec external_join(ctx:t(), map()) -> no_return().
@@ -108,6 +147,7 @@ add_external_signer(_Ctx, _Request) -> refused(~"proposals from outside the grou
 -spec external_signer_proposal(ctx:t(), map()) -> no_return().
 external_signer_proposal(_Ctx, _Request) -> refused(~"proposals from outside the group").
 
+-spec answer(ctx:t(), atom(), map()) -> {ok, map(), ctx:t()}.
 answer(Ctx, Name, Request) ->
     case fuin_harness_server:call(Name, Request) of
         {ok, Response} -> {ok, Response, Ctx};
@@ -118,7 +158,7 @@ answer(Ctx, Name, Request) ->
 
 -spec refused(binary()) -> no_return().
 refused(What) ->
-    failed(?UNIMPLEMENTED, <<"fuin refuses ", What/binary, ", see ADR 0003">>).
+    failed(?UNIMPLEMENTED, iolist_to_binary([~"fuin refuses ", What, ~", see ADR 0003"])).
 
 %% grpcbox takes a failure as a throw. The return its behaviour asks for is
 %% one it does not handle.

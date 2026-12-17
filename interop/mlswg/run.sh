@@ -9,12 +9,13 @@ out="$here/run"
 
 # The runner is the working group's code and what it pulls in. It runs with
 # no way out but a network that holds fuin and nothing else, and no file of
-# the host that it can write. What it prints is read as JSON and shown with
-# everything but printable ASCII taken out.
+# the host that it can write. What it prints is kept to 64 MB, read as JSON,
+# and shown with everything but printable ASCII taken out.
 sandbox=(
     --network "$tag" --read-only
     --cap-drop ALL --security-opt no-new-privileges
     --pids-limit 512 --memory 1g
+    --log-opt max-size=10m --log-opt max-file=1
 )
 
 clean() {
@@ -34,8 +35,8 @@ mkdir -p "$here/_checkouts"
 ln -sfn ../../.. "$here/_checkouts/fuin"
 (cd "$here" && rebar3 compile)
 
-# The only step with network access: the Go modules are checked against
-# go.sum, the two code generators against the Go checksum database.
+# The only container step with network access: the Go modules are checked
+# against go.sum, the two code generators against the Go checksum database.
 docker build --quiet -f "$here/Dockerfile.runner" -t "$runner" "$here" >/dev/null
 
 rm -rf "$out"
@@ -43,16 +44,20 @@ mkdir -p "$out/configs"
 "$here/scenarios.escript" configs "$here/upstream/interop/configs" "$out/configs"
 cp "$here"/configs/*.json "$out/configs/"
 
-docker network create --internal "$tag" >/dev/null
+docker network create --internal \
+    -o com.docker.network.bridge.gateway_mode_ipv4=isolated "$tag" >/dev/null
 docker run -d --name "$tag-fuin" --network-alias fuin "${sandbox[@]}" --init --tmpfs /tmp \
-    -u "$user" -e HOME=/tmp -v "$here/_build/default":/b:ro "$erlang_image" \
+    -u "$user" -e HOME=/tmp -e ERL_CRASH_DUMP_BYTES=0 \
+    -v "$here/_build/default":/b:ro "$erlang_image" \
     sh -c 'exec erl -noshell -pa /b/lib/*/ebin /b/checkouts/*/ebin \
+        -fuin_harness ip "{0,0,0,0}" \
         -eval "{ok, _} = application:ensure_all_started(fuin_harness), io:format(\"ready~n\")"' \
     >/dev/null
 
 ready=0
 for _ in $(seq 1 60); do
-    if docker logs "$tag-fuin" 2>/dev/null | grep -q '^ready$'; then
+    logs=$(docker logs "$tag-fuin" 2>/dev/null || true)
+    if grep -q '^ready$' <<<"$logs"; then
         ready=1
         break
     fi
@@ -70,10 +75,13 @@ failed=0
 for config in "$out"/configs/*.json; do
     name=$(basename "$config" .json)
     code=0
-    timeout -k 10 600 docker run --rm --name "$tag-runner" "${sandbox[@]}" \
-        -v "$out/configs":/configs:ro "$runner" \
-        -client fuin:50051 -config "/configs/$name.json" \
-        >"$out/$name.result" 2>"$out/$name.log" || code=$?
+    (
+        ulimit -f 65536
+        exec timeout -k 10 240 docker run --rm --name "$tag-runner" "${sandbox[@]}" \
+            -v "$out/configs":/configs:ro "$runner" \
+            -client fuin:50051 -config "/configs/$name.json"
+    ) >"$out/$name.result" 2>"$out/$name.log" || code=$?
+    docker rm -f "$tag-runner" >/dev/null 2>&1 || true
     checked=0
     summary=$("$here/scenarios.escript" check "$config" "$out/$name.result" "$runs" 2>&1) || checked=$?
     if [ "$code" -eq 0 ] && [ "$checked" -eq 0 ]; then

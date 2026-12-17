@@ -56,8 +56,11 @@ jobs:
           version-type: strict
       - run: interop/mlswg/run.sh
       - run: rebar3 eunit
+        if: ${{ !cancelled() }}
         working-directory: interop/mlswg
       - run: rebar3 xref
+        if: ${{ !cancelled() }}
         working-directory: interop/mlswg
       - run: rebar3 dialyzer
+        if: ${{ !cancelled() }}
         working-directory: interop/mlswg
