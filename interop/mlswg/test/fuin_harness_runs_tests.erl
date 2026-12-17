@@ -172,7 +172,12 @@ scripts() ->
         ~"three" => [
             #{~"action" => ~"createGroup", ~"actor" => ~"alice"},
             #{~"action" => ~"createKeyPackage", ~"actor" => ~"bob"},
-            #{~"action" => ~"createKeyPackage", ~"actor" => ~"carol"}
+            #{
+                ~"action" => ~"externalJoin",
+                ~"actor" => ~"alice",
+                ~"joiner" => ~"carol",
+                ~"members" => [~"bob"]
+            }
         ]
     }.
 

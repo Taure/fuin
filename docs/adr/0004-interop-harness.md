@@ -6,6 +6,8 @@ Date: 2026-12-17
 
 Proposed. [ADR 0005](0005-resumption-after-remove.md) changed what point 6
 and the Consequences say of the two `all_together` scenarios: they run.
+[ADR 0006](0006-external-commits.md) changed point 5 and the Consequences:
+`external_join` runs.
 
 ## Context
 
@@ -51,12 +53,12 @@ the runner and the scenarios.
    with everything but printable ASCII taken out. It reads no file that a
    container can write. The compiler for the protobuf file in the build
    container is whatever Alpine ships for the pinned image.
-5. **What fuin refuses is answered as unimplemented.** External commits and
-   the GroupInfo for them, ReInit, branching, and proposals from outside the
-   group, as [ADR 0003](0003-group-scope.md) lists them. The scenario files
-   that need one of these are not fetched: `branch`, `external_join`,
-   `external_proposals`, `reinit`, and `deep_random`, which is one scenario
-   with external commits in it.
+5. **What fuin refuses is answered as unimplemented.** ReInit, branching,
+   and proposals from outside the group, as
+   [ADR 0003](0003-group-scope.md) lists them. The scenario files that need
+   one of these are not fetched: `branch`, `external_proposals` and `reinit`.
+   Nor is `deep_random`: the runner hands its 650 members to clients at
+   random, and point 9 counts every way to hand them out.
 6. **No scenario of a file that is fetched is left out.** Two script what
    fuin refuses to do. `scenarios.escript` names them, with the members who
    do it, and they run from a file of their own. A run of one must end with
@@ -70,7 +72,9 @@ the runner and the scenarios.
    runner says the commit went through. A proposal that the library leaves
    out of a commit is an error here, since the runner asked for it. Late
    messages are the caller's to deal with: this one keeps the group of the
-   epoch before and opens a late application message with it. The runner
+   epoch before and opens a late application message with it. It takes
+   every commit from someone who comes in with it, having no one to ask who
+   may. The runner
    says whether a group's handshake is encrypted, and the client refuses a
    proposal or a commit that comes the other way, so that the runs with the
    handshake encrypted are that.
@@ -109,20 +113,20 @@ the runner and the scenarios.
 
 ## Consequences
 
-fuin passes 14 of the working group's 16 scenarios in `welcome_join`,
-`application` and `commit`, and one scenario of our own. In the other two it
-refuses a part.
+fuin passes 19 of the working group's 21 scenarios in `welcome_join`,
+`application`, `commit` and `external_join`, and one scenario of our own. In
+the other two it refuses a part.
 
 - Against itself: on seven suites, with the handshake in the open and
-  encrypted. 210 runs pass, and 28 of the other two end with the refusal.
+  encrypted. 280 runs pass, and 28 of the other two end with the refusal.
 - Against OpenMLS, at commit `3f6a474`: on suites 1, 2 and 3, which are the
-  ones its client has. Of the 14 scenarios and our own, 2208 runs, 2028 of
+  ones its client has. Of the 19 scenarios and our own, 2496 runs, 2256 of
   them with both implementations in the group, the rest with one alone.
   Every one passes, with either side creating the group, committing,
-  proposing and joining. Of the other two, 768 runs: 288 pass and 480 end
-  with the refusal.
-- Against mls-rs, at commit `fda695b`: on all seven suites. Of the 14
-  scenarios and our own, 5152 runs, 4732 of them with both implementations
+  proposing, joining and coming in from outside. Of the other two, 768
+  runs: 288 pass and 480 end with the refusal.
+- Against mls-rs, at commit `fda695b`: on all seven suites. Of the 19
+  scenarios and our own, 5824 runs, 5264 of them with both implementations
   in the group, and every one passes. Of the other two, 1792 runs: 672 pass
   and 1120 end with the refusal.
 

@@ -22,8 +22,8 @@ implementation, with the members of each scenario handed to the two clients
 in every way:
 
 - [OpenMLS](https://github.com/openmls/openmls), on the three suites its
-  interop client has: 2976 runs, 2772 of them with both in the group.
-- [mls-rs](https://github.com/awslabs/mls-rs), on all seven: 6944 runs, 6468
+  interop client has: 3264 runs, 3000 of them with both in the group.
+- [mls-rs](https://github.com/awslabs/mls-rs), on all seven: 7616 runs, 7000
   of them with both in the group.
 
 The scenario files:
@@ -35,6 +35,10 @@ The scenario files:
   that keeps the group of the epoch before.
 - `commit`: empty commits, Add, Remove, Update, GroupContextExtensions,
   external PSKs and resumption PSKs, by reference and by value.
+- `external_join`: coming into a group by a commit of one's own, from a
+  GroupInfo: plain, with an external PSK, with the tree beside the GroupInfo,
+  into a group of four, and again in place of the leaf one had. fuin takes
+  such a commit only when its caller says so, and this client always does.
 - `together`: our own. Add, Remove, Update, GroupContextExtensions and two
   external PSKs in one commit, then a message from the member who joined.
 - `refused`: `all_together_alice_proposes` and `all_together_bob_proposes`
@@ -48,9 +52,12 @@ The scenario files:
 
 ## What does not
 
-- `branch`, `external_join`, `external_proposals`, `reinit` and `deep_random`
-  need external commits, ReInit, branching or proposals from outside the
-  group. fuin refuses those and the client answers them as unimplemented.
+- `branch`, `external_proposals` and `reinit` need ReInit, branching or
+  proposals from outside the group. fuin refuses those and the client answers
+  them as unimplemented.
+- `deep_random` is one scenario of 650 members that the runner hands to the
+  clients at random. The check here counts every way to hand members out, so
+  it is not run.
 
 ## What it does not show
 

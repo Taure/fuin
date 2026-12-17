@@ -9,7 +9,11 @@ one, and opens a late application message with the group of its epoch.
 
 The runner says for each group whether its handshake is encrypted. A proposal
 or a commit that comes the other way is refused, so that a run with the
-handshake encrypted is one.
+handshake encrypted is one. A commit by someone who comes in with it is the
+exception: it has no way to be encrypted.
+
+fuin takes such a commit only when its caller says so, and leaves it to the
+caller who may come in. This caller has no one to ask and takes them all.
 
 An answer never carries a secret. A failure is the atom fuin gave, and a crash
 is the name of the function it happened in.
@@ -102,6 +106,42 @@ done(join_group, Request, Items) ->
         {ok, Group} ?= fuin_group:join(Welcome, KeyPackage, Private, Opts),
         {StateId, Items1} = added(entered(Group, Request, Psks), freed(Id, Items)),
         {ok, epoch(StateId, Group), Items1}
+    else
+        {error, Reason} when is_atom(Reason) -> {error, Reason}
+    end;
+done(group_info, #{state_id := Id} = Request, Items) ->
+    maybe
+        {ok, #{group := Group}} ?= state(Id, Items),
+        External = maps:get(external_tree, Request, false),
+        Message = fuin_group:info(Group, #{ratchet_tree => not External}),
+        Tree =
+            case External of
+                true -> fuin_encode:ratchet_tree(fuin_group:tree(Group));
+                false -> ~""
+            end,
+        {ok, #{group_info => fuin_encode:message(Message), ratchet_tree => Tree}, Items}
+    else
+        {error, Reason} when is_atom(Reason) -> {error, Reason}
+    end;
+done(external_join, #{group_info := Bin, identity := Identity} = Request, Items) ->
+    Given = [
+        {PskId, Secret}
+     || #{psk_id := PskId, psk_secret := Secret} <- maps:get(psks, Request, [])
+    ],
+    Psks = maps:from_list(Given),
+    maybe
+        {ok, #{group_context := #{cipher_suite := SuiteId}} = GroupInfo} ?= group_info(Bin),
+        {ok, Suite} ?= fuin_suite:find(SuiteId),
+        {KeyPackage, Private} = fresh(Suite, Identity),
+        {ok, Opts} ?= with_tree(maps:get(ratchet_tree, Request, ~""), #{psks => Psks}),
+        {ok, Removes} ?=
+            prior(maps:get(remove_prior, Request, false), Identity, GroupInfo, Opts),
+        Proposals = Removes ++ [{psk, PskId} || {PskId, _} <- Given],
+        {ok, Commit, Group} ?=
+            fuin_group:enter(GroupInfo, KeyPackage, Private, Opts#{proposals => Proposals}),
+        {StateId, Items1} = added(entered(Group, Request, Psks), Items),
+        Response = (epoch(StateId, Group))#{commit => fuin_encode:message(Commit)},
+        {ok, Response, Items1}
     else
         {error, Reason} when is_atom(Reason) -> {error, Reason}
     end;
@@ -223,7 +263,7 @@ done(handle_commit, #{state_id := Id, commit := Bin} = Request, Items) ->
         Held = #{psks => Psks, now => seconds()},
         {ok, Group1} ?= taken(maps:get(proposal, Request, []), Group, Wire, Held),
         {ok, Message} ?= handshake(Bin, Wire),
-        {ok, Event, Group2} ?= fuin_group:handle(Group1, Message, Held),
+        {ok, Event, Group2} ?= fuin_group:handle(Group1, Message, Held#{external => true}),
         ok ?= commit(Event),
         {ok, epoch(Id, Group2), kept(Id, moved(State#{group := Group1}, Group2), Items)}
     else
@@ -268,9 +308,14 @@ taken([Bin | Rest], Group, Wire, Held) ->
 -spec handshake(binary(), wire()) -> {ok, fuin_wire:message()} | {error, atom()}.
 handshake(Bin, Wire) ->
     case fuin_decode:message(Bin) of
-        {ok, {Wire, _} = Message} -> {ok, Message};
-        {ok, _} -> {error, wire};
-        {error, Reason} -> {error, Reason}
+        {ok, {Wire, _} = Message} ->
+            {ok, Message};
+        {ok, {public_message, #{content := #{sender := new_member_commit}}} = Message} ->
+            {ok, Message};
+        {ok, _} ->
+            {error, wire};
+        {error, Reason} ->
+            {error, Reason}
     end.
 
 proposal({ok, {proposal, _, _}, Group}, _) -> {ok, Group};
@@ -316,6 +361,7 @@ committed({ok, _, _}) -> {error, dropped};
 committed({error, Reason}) -> {error, Reason}.
 
 commit({commit, _}) -> ok;
+commit({entered, _, _}) -> ok;
 commit({removed, _}) -> {error, removed};
 commit(_) -> {error, message}.
 
@@ -414,6 +460,40 @@ leaf(Identity, Group) ->
 fresh(Suite, Identity) ->
     Now = seconds(),
     fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), Identity, {Now - ?HOUR, Now + ?DAY}).
+
+group_info(Bin) ->
+    case fuin_decode:message(Bin) of
+        {ok, {group_info, GroupInfo}} -> {ok, GroupInfo};
+        {ok, _} -> {error, message};
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% The Remove for the leaf this identity has in the group, for whoever comes
+%% in again in its place. `fuin_group:enter/4` checks the tree it is read
+%% from.
+-spec prior(boolean(), binary(), fuin_wire:group_info(), fuin_group:enter_options()) ->
+    {ok, [{remove, fuin_wire:u32()}]} | {error, atom()}.
+prior(false, _, _, _) ->
+    {ok, []};
+prior(true, Identity, #{extensions := Carried}, Opts) ->
+    maybe
+        {ok, Nodes} ?=
+            case {Opts, [Data || {2, Data} <- Carried]} of
+                {#{tree := Tree}, _} -> {ok, Tree};
+                {_, [Data]} -> fuin_decode:ratchet_tree(Data);
+                {_, _} -> {error, no_tree}
+            end,
+        [Leaf] ?=
+            [
+                Index div 2
+             || {Index, {leaf, #{credential := {basic, Held}}}} <- lists:enumerate(0, Nodes),
+                Held =:= Identity
+            ],
+        {ok, [{remove, Leaf}]}
+    else
+        {error, Reason} when is_atom(Reason) -> {error, Reason};
+        _ -> {error, not_a_member}
+    end.
 
 key_package(Bin) ->
     case fuin_decode:message(Bin) of

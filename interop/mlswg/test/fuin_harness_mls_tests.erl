@@ -267,3 +267,78 @@ ok(Name, Request, Items) ->
         {{ok, Response}, Items1} -> {Response, Items1};
         {Other, _} -> error({Name, Other})
     end.
+
+%% Someone comes in by a commit of its own, with a PSK, then again in place
+%% of the leaf it had, with the tree beside the GroupInfo.
+outside_test_() ->
+    [
+        {timeout, 60, {name(Suite, Encrypt), ?_test(outside(Suite, Encrypt))}}
+     || Suite <- [1, 2, 3, 4, 5, 6, 7], Encrypt <- [false, true]
+    ].
+
+outside(Suite, Encrypt) ->
+    {#{state_id := Alice}, I1} = ok(
+        create_group,
+        #{
+            group_id => ~"group",
+            cipher_suite => Suite,
+            encrypt_handshake => Encrypt,
+            identity => ~"alice"
+        },
+        fuin_harness_mls:new()
+    ),
+    {#{}, I2} = ok(store_psk, psk(Alice), I1),
+    {#{group_info := GroupInfo, ratchet_tree := ~""}, I3} = ok(
+        group_info, #{state_id => Alice}, I2
+    ),
+    Join = #{
+        group_info => GroupInfo, encrypt_handshake => Encrypt, identity => ~"bob"
+    },
+    Psk = #{psk_id => ~"id", psk_secret => ~"secret"},
+    {#{state_id := Bob, commit := Commit, epoch_authenticator := Authenticator}, I4} = ok(
+        external_join, Join#{psks => [Psk]}, I3
+    ),
+    {#{commit := Wrong}, Other} = ok(
+        external_join, Join#{psks => [Psk#{psk_secret := ~"another"}]}, I4
+    ),
+    {{error, confirmation_tag}, Other} = fuin_harness_mls:call(
+        handle_commit, #{state_id => Alice, commit => Wrong}, Other
+    ),
+    {#{state_id := Alice, epoch_authenticator := Authenticator}, I5} = ok(
+        handle_commit, #{state_id => Alice, commit => Commit}, I4
+    ),
+    {#{ciphertext := Ciphertext}, I6} = ok(
+        protect, #{state_id => Bob, authenticated_data => ~"", plaintext => ~"hello"}, I5
+    ),
+    {#{plaintext := ~"hello"}, I7} = ok(
+        unprotect, #{state_id => Alice, ciphertext => Ciphertext}, I6
+    ),
+    {#{group_info := Bare, ratchet_tree := Tree}, I8} = ok(
+        group_info, #{state_id => Alice, external_tree => true}, I7
+    ),
+    ?assertNotEqual(~"", Tree),
+    {{error, no_tree}, I8} = fuin_harness_mls:call(
+        external_join, Join#{group_info := Bare, remove_prior => true}, I8
+    ),
+    {{error, not_a_member}, I8} = fuin_harness_mls:call(
+        external_join,
+        Join#{group_info := Bare, ratchet_tree => Tree, identity := ~"carol", remove_prior => true},
+        I8
+    ),
+    {{error, message}, I8} = fuin_harness_mls:call(external_join, Join#{group_info := Commit}, I8),
+    {#{state_id := Again, commit := Second, epoch_authenticator := Next}, I9} = ok(
+        external_join, Join#{group_info := Bare, ratchet_tree => Tree, remove_prior => true}, I8
+    ),
+    ?assertNotEqual(Bob, Again),
+    {#{state_id := Alice, epoch_authenticator := Next}, I10} = ok(
+        handle_commit, #{state_id => Alice, commit => Second}, I9
+    ),
+    {{error, removed}, I10} = fuin_harness_mls:call(
+        handle_commit, #{state_id => Bob, commit => Second}, I10
+    ),
+    {#{proposal := Update}, I11} = ok(update_proposal, #{state_id => Again}, I10),
+    {#{commit := Third}, I12} = ok(commit, #{state_id => Alice, by_reference => [Update]}, I11),
+    {#{epoch_authenticator := Last}, I13} = ok(handle_pending_commit, #{state_id => Alice}, I12),
+    {#{epoch_authenticator := Last}, _} = ok(
+        handle_commit, #{state_id => Again, commit => Third, proposal => [Update]}, I13
+    ).
