@@ -26,7 +26,7 @@ server_test_() ->
         ?_assertEqual({crash, ~"error in fuin_harness_mls:done/3"}, crashed()),
         ?_assertEqual({messages, []}, waiting()),
         ?_assertEqual({ok, items}, fuin_harness_server:code_change(old, items, extra)),
-        ?_assert(is_process_alive(whereis(fuin_harness_server)))
+        ?_assert(is_process_alive(server()))
     ]}.
 
 stopped_test() ->
@@ -56,7 +56,7 @@ client_test_() ->
     ]}.
 
 waiting() ->
-    Pid = whereis(fuin_harness_server),
+    Pid = server(),
     ok = sys:suspend(Pid),
     Pid ! secret,
     Messages = erlang:process_info(Pid, messages),
@@ -65,6 +65,11 @@ waiting() ->
 
 crashed() ->
     fuin_harness_server:call(create_group, #{}).
+
+server() ->
+    case whereis(fuin_harness_server) of
+        Pid when is_pid(Pid) -> Pid
+    end.
 
 started() ->
     {ok, Pid} = fuin_harness_server:start_link(),
