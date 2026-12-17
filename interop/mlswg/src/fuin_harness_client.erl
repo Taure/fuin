@@ -105,11 +105,11 @@ handle_pending_commit(Ctx, Request) -> answer(Ctx, handle_pending_commit, Reques
 -spec free(ctx:t(), map()) -> {ok, map(), ctx:t()}.
 free(Ctx, Request) -> answer(Ctx, free, Request).
 
--spec external_join(ctx:t(), map()) -> no_return().
-external_join(_Ctx, _Request) -> refused(~"external commits").
+-spec external_join(ctx:t(), map()) -> {ok, map(), ctx:t()}.
+external_join(Ctx, Request) -> answer(Ctx, external_join, Request).
 
--spec group_info(ctx:t(), map()) -> no_return().
-group_info(_Ctx, _Request) -> refused(~"external commits").
+-spec group_info(ctx:t(), map()) -> {ok, map(), ctx:t()}.
+group_info(Ctx, Request) -> answer(Ctx, group_info, Request).
 
 -spec re_init_proposal(ctx:t(), map()) -> no_return().
 re_init_proposal(_Ctx, _Request) -> refused(~"ReInit").

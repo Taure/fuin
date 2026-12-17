@@ -8,6 +8,8 @@ Accepted. Supersedes the scope lists of [ADR 0001](0001-scope.md). Its build
 order and its "never in this library" list stand.
 [ADR 0005](0005-resumption-after-remove.md) changes one rule in point 1: the
 newest member is the newest of those a commit leaves in.
+[ADR 0006](0006-external-commits.md) takes external commits and ExternalInit
+out of point 3, and its point 6 corrects the last of the Consequences.
 
 ## Context
 

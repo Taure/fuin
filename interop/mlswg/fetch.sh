@@ -12,6 +12,7 @@ files=(
     interop/configs/welcome_join.json
     interop/configs/application.json
     interop/configs/commit.json
+    interop/configs/external_join.json
 )
 
 verify() {
@@ -21,6 +22,7 @@ cee09ee01cd33733fa8ef2a3c659150ea315f09afa9920c30110b24e42ef3ea2  interop/test-r
 6cfa12e2b82fa7f420f388ef94fe7d466d1d46a63d3732e6be85353e31fc91cd  interop/configs/welcome_join.json
 215b02fb29750b4217384b8007a45cd11f3ba7ba0f645e1c652e958188d72136  interop/configs/application.json
 3332dd1238a9e9aa5f6dea7cefa3193a8b66a858f56dcf59d759bce619b55a2b  interop/configs/commit.json
+ef36e599a4929154f18d5188de9f419cd7255c7925c66e31113f95e460f96ff5  interop/configs/external_join.json
 SUMS
 }
 

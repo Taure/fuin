@@ -29,6 +29,7 @@ proposals decides how large a group may get.
     hash/3,
     add/2,
     add/3,
+    seat/1,
     update/3,
     remove/2,
     key/2,
@@ -270,6 +271,17 @@ free(Leaf, Leaves, Nodes) when is_map_key(2 * Leaf, Nodes) -> free(Leaf + 1, Lea
 free(Leaf, Leaves, _) -> {Leaf, Leaves}.
 
 -doc """
+The leaf a new member would get, and the tree with room for it: the leftmost
+blank leaf, or a new one. The leaf stays blank. For someone who comes in by a
+commit of its own, section 12.4.3.2: `rekey/4` and `place/3` then set the
+leaf and all above it, so nothing is listed as unmerged.
+""".
+-spec seat(t()) -> {Leaf :: fuin_wire:u32(), t()}.
+seat(#{leaves := Leaves, nodes := Nodes} = Tree) ->
+    {Leaf, Grown} = free(0, Leaves, Nodes),
+    {Leaf, Tree#{leaves := Grown}}.
+
+-doc """
 Replaces a member's leaf and blanks the parents above it, section 12.1.2.
 Fails for a leaf that is not a member.
 """.
@@ -375,12 +387,15 @@ keyed(Suite, Tree, [{Index, Copath} | Above], [Key | Keys], Nodes) ->
     {Set#{Index => {parent, Node}}, parent_hash(Suite, Node, hash(Suite, Tree, Copath))}.
 
 -doc """
-Sets a member's leaf and leaves the parents above it as they are. For the leaf
-of an update path, after `rekey/4`.
+Sets a leaf and leaves the parents above it as they are. For the leaf of an
+update path, after `rekey/4`: a member's own, or the blank one `seat/1` found.
+Fails for a leaf the tree has no place for.
 """.
 -spec place(t(), fuin_wire:u32(), fuin_wire:leaf_node()) -> t().
-place(#{nodes := Nodes} = Tree, Leaf, Node) when is_map_key(2 * Leaf, Nodes) ->
-    Tree#{nodes := Nodes#{2 * Leaf := copied({leaf, Node})}}.
+place(#{leaves := Leaves, nodes := Nodes} = Tree, Leaf, Node) when
+    is_integer(Leaf), Leaf >= 0, Leaf < Leaves
+->
+    Tree#{nodes := Nodes#{2 * Leaf => copied({leaf, Node})}}.
 
 -doc """
 Checks a tree that came from someone else, as section 12.4.3.1 asks of a

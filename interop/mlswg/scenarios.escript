@@ -17,7 +17,7 @@ refused() ->
     }.
 
 files() ->
-    ["welcome_join", "application", "commit"].
+    ["welcome_join", "application", "commit", "external_join"].
 
 main(["configs", From, To]) ->
     Left = lists:append([written(File, From, To) || File <- files()]),

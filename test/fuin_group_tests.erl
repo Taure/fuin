@@ -781,7 +781,7 @@ forged_test_() ->
                 {proposals, [{remove, 9}]},
                 {proposals, [Update(#{encryption_key => Fresh}, {~"group", 1})]},
                 {proposals, [{group_context_extensions, []}, {group_context_extensions, []}]},
-                {unsupported, [{external_init, ~"kem output"}]},
+                {proposals, [{external_init, ~"kem output"}]},
                 {unsupported, [
                     {reinit, #{
                         group_id => ~"next", version => 1, cipher_suite => 1, extensions => []
@@ -1451,7 +1451,17 @@ filled(Group, Left) ->
 %% New extensions bind every member, and not only the first.
 everyone_test() ->
     {ok, Suite} = fuin_suite:find(1),
-    {Plain, #{signature := SignatureKey} = Private} = member(Suite, ~"a"),
+    {KeyPackage, Private} = able(Suite, ~"a"),
+    {ok, Group} = fuin_group:create(Suite, ~"group", KeyPackage, Private, #{}),
+    Asked = {extensions, [asked()]},
+    ?assertMatch({ok, _, _}, fuin_group:commit(Group, #{proposals => [Asked]})),
+    #{~"a" := A} = joined(Suite, #{~"a" => Group}, ~"a", [~"b"], #{}),
+    ?assertEqual({error, capabilities}, fuin_group:commit(A, #{proposals => [Asked]})).
+
+%% A member who can take a proposal of a type of its own, and the extension
+%% that asks every member for it.
+able(Suite, Name) ->
+    {Plain, #{signature := SignatureKey} = Private} = member(Suite, Name),
     #{leaf_node := #{capabilities := Capabilities} = Leaf} = Plain,
     Able = Plain#{
         leaf_node := fuin_leaf_node:sign(
@@ -1463,17 +1473,13 @@ everyone_test() ->
             Suite, SignatureKey, ~"KeyPackageTBS", fuin_encode:key_package_tbs(Able)
         )
     },
-    {ok, Group} = fuin_group:create(Suite, ~"group", KeyPackage, Private, #{}),
-    Asked =
-        {extensions, [
-            {3,
-                fuin_encode:required_capabilities(#{
-                    extensions => [], proposals => [16#F000], credentials => []
-                })}
-        ]},
-    ?assertMatch({ok, _, _}, fuin_group:commit(Group, #{proposals => [Asked]})),
-    #{~"a" := A} = joined(Suite, #{~"a" => Group}, ~"a", [~"b"], #{}),
-    ?assertEqual({error, capabilities}, fuin_group:commit(A, #{proposals => [Asked]})).
+    {KeyPackage, Private}.
+
+asked() ->
+    {3,
+        fuin_encode:required_capabilities(#{
+            extensions => [], proposals => [16#F000], credentials => []
+        })}.
 
 %% A proposal that comes twice waits once, and a commit names it once.
 twice_test_() ->
@@ -1755,3 +1761,482 @@ blanked_test() ->
     {ok, {commit, 0}, D} = fuin_group:handle(maps:get(~"d", Pathed), wire(Commit), #{}),
     ?assertNot(is_map_key(5, maps:get(keys, groups_inside(D)))),
     keyed(D).
+
+%% What a member passes to take the commit that `enter/4` made with these
+%% options.
+-spec taking(fuin_group:enter_options()) -> fuin_group:handle_options().
+taking(Opts) ->
+    External =
+        case [Leaf || {remove, Leaf} <- maps:get(proposals, Opts, [])] of
+            [] -> join;
+            [Leaf] -> {replace, Leaf}
+        end,
+    (maps:with([psks], Opts))#{external => External}.
+
+%% `Name` comes in by a commit of its own, from the GroupInfo `Who` gives
+%% out, and everyone it does not replace takes the commit.
+came(Suite, Groups, Who, Name, Opts) ->
+    {KeyPackage, Private} = member(Suite, Name),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(maps:get(Who, Groups), #{})),
+    {ok, Commit, Mine} = fuin_group:enter(GroupInfo, KeyPackage, Private, Opts),
+    Leaf = fuin_group:me(Mine),
+    Replaced =
+        case [Index || {remove, Index} <- maps:get(proposals, Opts, [])] of
+            [] -> undefined;
+            [Index] -> Index
+        end,
+    Others =
+        #{
+            Other => begin
+                {ok, {entered, Leaf, Replaced}, Next} = fuin_group:handle(
+                    Group, wire(Commit), taking(Opts)
+                ),
+                Next
+            end
+         || Other := Group <- Groups, fuin_group:me(Group) =/= Replaced
+        },
+    agreed(Others#{Name => Mine}),
+    {Others#{Name => Mine}, Commit}.
+
+%% Someone comes in from outside, talks, commits, and is followed. A member
+%% comes in again in place of the leaf it had. For every suite.
+outside_test_() ->
+    [
+        {timeout, 120, {integer_to_list(Id), ?_test(outside(Id))}}
+     || Id <- lists:seq(1, 7)
+    ].
+
+outside(Id) ->
+    {Suite, Alone} = created(Id, #{}),
+    Three = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    {Four, _} = came(Suite, Three, ~"b", ~"d", #{}),
+    ?assertEqual(3, fuin_group:me(maps:get(~"d", Four))),
+    ?assertEqual(2, fuin_group:epoch(maps:get(~"a", Four))),
+    {Moved, undefined} = committed(chatted(Four), ~"d", #{}),
+    {Kept, undefined} = committed(chatted(Moved), ~"a", #{}),
+    Lost = maps:get(~"b", Kept),
+    {Back, Commit} = came(Suite, Kept, ~"c", ~"b", #{proposals => [{remove, 1}]}),
+    ?assertEqual(1, fuin_group:me(maps:get(~"b", Back))),
+    ?assertEqual(
+        {ok, {removed, 1}, Lost},
+        fuin_group:handle(Lost, wire(Commit), #{external => {replace, 1}})
+    ),
+    ?assertEqual(
+        [{0, ~"a"}, {1, ~"b"}, {2, ~"c"}, {3, ~"d"}],
+        [
+            {Leaf, Name}
+         || {Leaf, #{credential := {basic, Name}}} <- fuin_group:members(maps:get(~"a", Back))
+        ]
+    ),
+    {Last, undefined} = committed(chatted(Back), ~"b", #{}),
+    chatted(Last).
+
+%% The tree grows for the one who comes in when no leaf is blank, and a
+%% blank leaf is taken before the tree grows.
+seat_test() ->
+    {Suite, Alone} = created(1, #{}),
+    {Two, _} = came(Suite, Alone, ~"a", ~"b", #{}),
+    {Three, _} = came(Suite, Two, ~"b", ~"c", #{}),
+    ?assertEqual(2, fuin_group:me(maps:get(~"c", Three))),
+    ?assertEqual(5, length(fuin_group:tree(maps:get(~"a", Three)))),
+    {Four, _} = came(Suite, Three, ~"c", ~"d", #{}),
+    {Five, _} = came(Suite, Four, ~"a", ~"e", #{}),
+    ?assertEqual(4, fuin_group:me(maps:get(~"e", Five))),
+    {Less, undefined} = committed(maps:remove(~"b", Five), ~"a", #{proposals => [{remove, 1}]}),
+    {Filled, _} = came(Suite, Less, ~"e", ~"f", #{}),
+    ?assertEqual(1, fuin_group:me(maps:get(~"f", Filled))),
+    chatted(Filled).
+
+%% The only member there is comes in again in place of itself.
+alone_test() ->
+    {Suite, #{~"a" := Old} = Alone} = created(1, #{}),
+    {#{~"a" := New}, Commit} = came(Suite, Alone, ~"a", ~"a", #{proposals => [{remove, 0}]}),
+    ?assertEqual(
+        {ok, {removed, 0}, Old}, fuin_group:handle(Old, wire(Commit), #{external => {replace, 0}})
+    ),
+    ?assertEqual(1, fuin_group:epoch(New)),
+    ?assertEqual([0], [Leaf || {Leaf, _} <- fuin_group:members(New)]),
+    ?assertNotEqual(fuin_group:authenticator(Old), fuin_group:authenticator(New)),
+    {Two, _} = came(Suite, #{~"a" => New}, ~"a", ~"b", #{}),
+    chatted(Two).
+
+%% A PSK goes along, and the tree may travel beside the GroupInfo.
+carried_test() ->
+    Known = #{~"id" => ~"a pre-shared key"},
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A} = Two = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    {Three, _} = came(Suite, Two, ~"a", ~"c", #{proposals => [{psk, ~"id"}], psks => Known}),
+    chatted(Three),
+    {KeyPackage, Private} = member(Suite, ~"d"),
+    {group_info, Bare} = wire(fuin_group:group_info(A, #{ratchet_tree => false})),
+    {group_info, Full} = wire(fuin_group:group_info(A, #{})),
+    ?assertEqual([4], [Type || {Type, _} <- maps:get(extensions, Bare)]),
+    ?assertEqual([2, 4], [Type || {Type, _} <- maps:get(extensions, Full)]),
+    ?assertEqual({error, no_tree}, fuin_group:enter(Bare, KeyPackage, Private, #{})),
+    {ok, Commit, D} = fuin_group:enter(Bare, KeyPackage, Private, #{tree => fuin_group:tree(A)}),
+    {ok, {entered, 2, undefined}, Next} = fuin_group:handle(A, wire(Commit), taking(#{})),
+    agreed(#{~"a" => Next, ~"d" => D}),
+    ?assertEqual(
+        {error, psk},
+        fuin_group:enter(Full, KeyPackage, Private, #{proposals => [{psk, ~"id"}]})
+    ),
+    {ok, Named, _} = fuin_group:enter(Full, KeyPackage, Private, #{
+        proposals => [{psk, ~"id"}], psks => Known
+    }),
+    ?assertEqual({error, psk}, fuin_group:handle(A, wire(Named), taking(#{}))),
+    ?assertMatch(
+        {ok, {entered, 2, undefined}, _},
+        fuin_group:handle(A, wire(Named), taking(#{psks => Known}))
+    ).
+
+%% What a GroupInfo and a key package must be for `enter/4` to go on.
+enter_test_() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A, ~"b" := B} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    #{signature_key := SignatureKey} = groups_inside(A),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(A, #{})),
+    #{extensions := [Tree, Pub], group_context := Context} = GroupInfo,
+    Signed = fun(Change) ->
+        fuin_welcome:sign(Suite, SignatureKey, maps:merge(GroupInfo, Change))
+    end,
+    {KeyPackage, Private} = member(Suite, ~"c"),
+    {ok, Other} = fuin_suite:find(3),
+    {Foreign, ForeignPrivate} = member(Other, ~"c"),
+    {Same, SamePrivate} = fuin_key_package:new(
+        Suite,
+        {maps:get(signature_key, maps:get(leaf_node, KeyPackage)), maps:get(signature, Private)},
+        ~"again",
+        {0, 1 bsl 40}
+    ),
+    {ok, Commit, _} = fuin_group:enter(GroupInfo, KeyPackage, Private, #{}),
+    {ok, {entered, 2, undefined}, Grown} = fuin_group:handle(A, wire(Commit), taking(#{})),
+    {group_info, Later} = wire(fuin_group:group_info(Grown, #{})),
+    #{secrets := Secrets} = Inside = groups_inside(A),
+    Before = Inside#{secrets := maps:remove(external, Secrets)},
+    {ok, Update, _} = fuin_group:propose(B, update, #{wire => public_message}),
+    Unknown = KeyPackage#{cipher_suite := 99},
+    Enter = fun(Info, Opts) -> fuin_group:enter(Info, KeyPackage, Private, Opts) end,
+    [
+        ?_assertEqual({error, external_pub}, Enter(Signed(#{extensions => [Tree]}), #{})),
+        ?_assertEqual(
+            {error, external_pub}, Enter(Signed(#{extensions => [Tree, {4, ~"short"}]}), #{})
+        ),
+        ?_assertEqual(
+            {error, external_pub},
+            Enter(Signed(#{extensions => [Tree, {4, <<2, 0, 0>>}]}), #{})
+        ),
+        ?_assertEqual({error, signature}, Enter(GroupInfo#{extensions := [Pub, Tree]}, #{})),
+        ?_assertEqual({error, signature}, Enter(GroupInfo#{signer := 1}, #{})),
+        ?_assertEqual({error, signer}, Enter(GroupInfo#{signer := 7}, #{})),
+        ?_assertEqual(
+            {error, tree_hash},
+            Enter(Signed(#{group_context => Context#{tree_hash := ~"other"}}), #{})
+        ),
+        ?_assertEqual(
+            {error, extensions},
+            Enter(Signed(#{group_context => Context#{extensions := [{16#F000, <<>>}]}}), #{})
+        ),
+        ?_assertEqual(
+            {error, cipher_suite}, fuin_group:enter(GroupInfo, Foreign, ForeignPrivate, #{})
+        ),
+        ?_assertEqual(
+            {error, not_for_me},
+            fuin_group:enter(GroupInfo, KeyPackage, Private#{signature := SignatureKey}, #{})
+        ),
+        ?_assertEqual({error, proposals}, Enter(GroupInfo, #{proposals => [{remove, 5}]})),
+        ?_assertEqual({error, too_large}, Enter(GroupInfo, #{max_leaves => 2})),
+        ?_assertEqual(
+            {error, too_many}, Enter(GroupInfo, #{max_proposals => 1, proposals => [{remove, 1}]})
+        ),
+        ?_assertMatch({ok, _, _}, Enter(GroupInfo, #{max_leaves => 2, proposals => [{remove, 1}]})),
+        ?_assertEqual({error, duplicate_key}, fuin_group:enter(Later, Same, SamePrivate, #{})),
+        ?_assertMatch(
+            {ok, _, _}, fuin_group:enter(Later, Same, SamePrivate, #{proposals => [{remove, 2}]})
+        ),
+        ?_assertEqual(
+            {error, proposals},
+            Enter(GroupInfo, #{
+                proposals => [{psk, ~"id"}, {psk, ~"id"}], psks => #{~"id" => ~"key"}
+            })
+        ),
+        ?_assertEqual(
+            {error, epoch},
+            Enter(Signed(#{group_context => Context#{epoch := 16#FFFFFFFFFFFFFFFF}}), #{})
+        ),
+        ?_assertEqual({error, cipher_suite}, fuin_group:enter(GroupInfo, Unknown, Private, #{})),
+        ?_assertError(badarg, Enter(GroupInfo, #{proposals => [{remove, 0}, {remove, 1}]})),
+        ?_assertError(badarg, Enter(GroupInfo, #{proposals => [{resumption, 1}]})),
+        ?_assertError(badarg, Enter(GroupInfo, #{now => 1})),
+        ?_assertError(badarg, apply(fuin_group, group_info, [A, #{tree => true}])),
+        ?_assertError(badarg, apply(fuin_group, group_info, [not_a_group, #{}])),
+        ?_assertError(badarg, apply(fuin_group, group_info, [Before, #{}])),
+        ?_assertEqual(
+            {error, unsupported},
+            apply(fuin_group, handle, [Before, wire(Commit), taking(#{})])
+        ),
+        [
+            ?_assertError(badarg, apply(fuin_group, handle, [A, Each, #{external => Wrong}]))
+         || Each <- [wire(Commit), wire(Update)], Wrong <- [true, yes, {replace, -1}, {replace, a}]
+        ],
+        ?_assertEqual(
+            {error, unsupported}, fuin_group:handle(A, wire(Commit), #{external => {replace, 1}})
+        ),
+        ?_assertEqual({error, unsupported}, fuin_group:handle(A, wire(Commit), #{})),
+        ?_assertEqual(
+            {error, unsupported}, fuin_group:handle(A, wire(Commit), #{external => false})
+        ),
+        ?_assertEqual({error, epoch}, fuin_group:handle(Grown, wire(Commit), taking(#{}))),
+        ?_assertMatch(
+            {ok, {entered, 2, undefined}, _}, fuin_group:handle(B, wire(Commit), taking(#{}))
+        )
+    ].
+
+%% A commit from outside, signed again by whoever made it after a change.
+altered(Joiner, {public_message, #{content := Content, auth := Auth}}, Context, Change) ->
+    #{suite := Suite, signature_key := SignatureKey} = groups_inside(Joiner),
+    #{content := {commit, Commit}} = Content,
+    Changed = maps:merge(
+        Content#{content := {commit, maps:merge(Commit, maps:get(commit, Change, #{}))}},
+        maps:remove(commit, Change)
+    ),
+    #{auth := Fresh} =
+        Signed = fuin_framing:sign(Suite, SignatureKey, public_message, Changed, Context),
+    Tagged = Signed#{auth := Fresh#{confirmation_tag := maps:get(confirmation_tag, Auth)}},
+    wire({public_message, fuin_framing:public(Suite, <<>>, Tagged, Context)}).
+
+%% What a member makes of a commit from outside: one it takes, one that
+%% replaces a leaf the caller did not name, and ones whoever came in changed
+%% and signed again, which hold what such a commit may not.
+admitted_test_() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A, ~"b" := B} = Three = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    #{context := Context} = groups_inside(A),
+    {KeyPackage, Private} = member(Suite, ~"d"),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(A, #{})),
+    {ok, {public_message, Sent} = Commit, D} = fuin_group:enter(
+        GroupInfo, KeyPackage, Private, #{}
+    ),
+    #{content := #{content := {commit, #{proposals := [Init], path := #{} = Path}}} = Content} =
+        Sent,
+    {ok, Taking, _} = fuin_group:enter(GroupInfo, KeyPackage, Private, #{
+        proposals => [{remove, 0}]
+    }),
+    #{leaf_node := Leaf} = Path,
+    {ok, Update, _} = fuin_group:propose(B, update, #{wire => public_message}),
+    {ok, {proposal, 1, Ref}, Waiting} = fuin_group:handle(A, wire(Update), #{}),
+    {ok, _, Staged} = fuin_group:commit(A, #{}),
+    {ok, {entered, 3, undefined}, Dropped} = fuin_group:handle(Staged, wire(Commit), taking(#{})),
+    Nonce = crypto:strong_rand_bytes(32),
+    [_, _, _, _, {leaf, Held} | _] = fuin_group:tree(A),
+    Handle = fun(Group, Change) ->
+        fuin_group:handle(Group, altered(D, Commit, Context, Change), taking(#{}))
+    end,
+    Swap = fun(Replaced, Change) ->
+        fuin_group:handle(A, altered(D, Commit, Context, Change), #{
+            external => {replace, Replaced}
+        })
+    end,
+    Swapped = #{external => {replace, 0}},
+    Proposals = fun(List) -> #{commit => #{proposals => [{proposal, Each} || Each <- List]}} end,
+    Add = {add, KeyPackage},
+    {proposal, Way} = Init,
+    [
+        ?_assertMatch(
+            {ok, {entered, 3, undefined}, _}, fuin_group:handle(A, wire(Commit), taking(#{}))
+        ),
+        ?_assertMatch(
+            {ok, {entered, 3, undefined}, _}, fuin_group:handle(Waiting, wire(Commit), taking(#{}))
+        ),
+        ?_assertEqual({error, nothing}, fuin_group:merge(Dropped)),
+        ?_assertMatch({ok, {entered, 3, undefined}, _}, Handle(A, #{})),
+        ?_assertEqual({error, confirmation_tag}, Handle(A, #{authenticated_data => ~"other"})),
+        ?_assertEqual({error, signature}, Swap(2, Proposals([Way, {remove, 2}]))),
+        ?_assertEqual({error, unsupported}, Handle(A, Proposals([Way, {remove, 2}]))),
+        ?_assertEqual({error, unsupported}, Swap(1, Proposals([Way, {remove, 2}]))),
+        ?_assertEqual({error, unsupported}, Swap(2, #{})),
+        ?_assertEqual({ok, {removed, 0}, A}, fuin_group:handle(A, wire(Taking), Swapped)),
+        ?_assertMatch({ok, {entered, 0, 0}, _}, fuin_group:handle(B, wire(Taking), Swapped)),
+        ?_assertEqual({error, unsupported}, fuin_group:handle(A, wire(Taking), taking(#{}))),
+        ?_assertEqual(
+            {error, unsupported}, fuin_group:handle(B, wire(Taking), #{external => {replace, 1}})
+        ),
+        ?_assertEqual({ok, Leaf, undefined}, fuin_group:entering(wire(Commit))),
+        ?_assertMatch({ok, #{credential := {basic, ~"d"}}, 0}, fuin_group:entering(wire(Taking))),
+        ?_assertEqual({error, sender}, fuin_group:entering(wire(Update))),
+        ?_assertEqual(
+            {error, path},
+            fuin_group:entering(altered(D, Commit, Context, #{commit => #{path => undefined}}))
+        ),
+        ?_assertEqual(
+            {error, proposals},
+            fuin_group:entering(altered(D, Commit, Context, Proposals([Way, Way])))
+        ),
+        ?_assertEqual(
+            {error, duplicate_key},
+            Swap(2, #{
+                commit => #{
+                    proposals => [Init, {proposal, {remove, 2}}],
+                    path => Path#{
+                        leaf_node := Leaf#{encryption_key := maps:get(encryption_key, Held)}
+                    }
+                }
+            })
+        ),
+        ?_assertEqual({error, proposals}, Handle(A, Proposals([]))),
+        ?_assertEqual({error, proposals}, Handle(A, Proposals([{remove, 1}]))),
+        ?_assertEqual({error, proposals}, Handle(A, Proposals([Way, Way]))),
+        ?_assertEqual({error, proposals}, Handle(A, Proposals([Way, {remove, 1}, {remove, 2}]))),
+        ?_assertEqual({error, proposals}, Swap(9, Proposals([Way, {remove, 9}]))),
+        ?_assertEqual({error, proposals}, Handle(A, Proposals([Way, Add]))),
+        ?_assertEqual(
+            {error, proposals}, Handle(A, Proposals([Way, {group_context_extensions, []}]))
+        ),
+        ?_assertEqual(
+            {error, proposals},
+            Handle(
+                A,
+                Proposals([Way, {psk, {external, ~"id", Nonce}}, {psk, {external, ~"id", Nonce}}])
+            )
+        ),
+        ?_assertEqual({error, psk}, Handle(A, Proposals([Way, {psk, {external, ~"id", Nonce}}]))),
+        ?_assertEqual(
+            {error, proposals},
+            Handle(Waiting, #{commit => #{proposals => [Init, {reference, Ref}]}})
+        ),
+        ?_assertEqual({error, invalid_key}, Handle(A, Proposals([{external_init, ~"short"}]))),
+        ?_assertEqual({error, path}, Handle(A, #{commit => #{path => undefined}})),
+        ?_assertEqual({error, path}, Handle(A, #{commit => #{path => Path#{nodes := []}}})),
+        ?_assertEqual(
+            {error, signature},
+            Handle(A, #{commit => #{path => Path#{leaf_node := Leaf#{credential := {basic, ~"e"}}}}})
+        ),
+        ?_assertEqual(
+            {error, duplicate_key},
+            fuin_group:handle(
+                A,
+                altered(maps:get(~"c", Three), Commit, Context, #{
+                    commit => #{
+                        path => Path#{
+                            leaf_node := Leaf#{signature_key := maps:get(signature_key, Held)}
+                        }
+                    }
+                }),
+                taking(#{})
+            )
+        ),
+        ?_assertEqual(
+            {error, epoch},
+            fuin_group:handle(
+                A, {public_message, Sent#{content := Content#{epoch := 7}}}, taking(#{})
+            )
+        ),
+        ?_assertEqual(
+            {error, sender},
+            fuin_group:handle(
+                A,
+                {public_message, Sent#{content := Content#{sender := new_member_proposal}}},
+                taking(#{})
+            )
+        ),
+        ?_assertEqual(
+            {error, membership_tag},
+            fuin_group:handle(A, {public_message, Sent#{membership_tag := ~"tag"}}, taking(#{}))
+        ),
+        ?_assertEqual(
+            {error, signature},
+            fuin_group:handle(
+                A,
+                {public_message, Sent#{
+                    content := (maps:get(content, Sent))#{authenticated_data := ~"x"}
+                }},
+                taking(#{})
+            )
+        )
+    ].
+
+%% Someone who came in from outside is the newest member: a resumption PSK
+%% from before is one it does not hold.
+newcomer_test() ->
+    {Suite, Alone} = created(1, #{}),
+    Two = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    {#{~"a" := A, ~"c" := C} = Three, _} = came(Suite, Two, ~"b", ~"c", #{}),
+    ?assertEqual({error, psk}, fuin_group:propose(A, {resumption, 1}, #{})),
+    ?assertEqual({error, psk}, fuin_group:propose(C, {resumption, 1}, #{})),
+    ?assertMatch({ok, _, _}, fuin_group:propose(A, {resumption, 2}, #{})),
+    {Next, undefined} = committed(Three, ~"c", #{proposals => [{resumption, 2}]}),
+    {Out, undefined} = committed(maps:remove(~"c", Next), ~"a", #{
+        proposals => [{remove, 2}, {resumption, 1}]
+    }),
+    chatted(Out).
+
+%% A member an external commit replaces is told so before the PSKs are looked
+%% up, and only once the leaf of the path has been checked.
+replaced_test() ->
+    Known = #{~"id" => ~"a pre-shared key"},
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A, ~"b" := B} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    #{context := Context} = groups_inside(A),
+    {KeyPackage, Private} = member(Suite, ~"c"),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(A, #{})),
+    Opts = #{proposals => [{remove, 0}, {psk, ~"id"}], psks => Known},
+    {ok, Commit, C} = fuin_group:enter(GroupInfo, KeyPackage, Private, Opts),
+    Swapped = #{external => {replace, 0}},
+    ?assertEqual({ok, {removed, 0}, A}, fuin_group:handle(A, wire(Commit), Swapped)),
+    {public_message, #{content := #{content := {commit, #{path := #{} = Path}}}}} = Commit,
+    #{leaf_node := Leaf} = Path,
+    Forged = altered(C, Commit, Context, #{
+        commit => #{path => Path#{leaf_node := Leaf#{credential := {basic, ~"e"}}}}
+    }),
+    ?assertEqual({error, signature}, fuin_group:handle(A, Forged, Swapped)),
+    ?assertEqual({error, psk}, fuin_group:handle(B, wire(Commit), Swapped)),
+    ?assertMatch({ok, {entered, 0, 0}, _}, fuin_group:handle(B, wire(Commit), taking(Opts))).
+
+%% A commit from outside holds no more proposals than the member allows.
+bounded_test() ->
+    Known = #{~"x" => ~"one", ~"y" => ~"two"},
+    {Suite, #{~"a" := A}} = created(1, #{max_proposals => 2}),
+    {KeyPackage, Private} = member(Suite, ~"b"),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(A, #{})),
+    Opts = #{proposals => [{psk, ~"x"}, {psk, ~"y"}], psks => Known},
+    {ok, Commit, _} = fuin_group:enter(GroupInfo, KeyPackage, Private, Opts),
+    ?assertEqual({error, too_many}, fuin_group:handle(A, wire(Commit), taking(Opts))).
+
+%% The tree a GroupInfo carries is checked leaf by leaf, not only by its hash.
+validated_test() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    #{signature_key := SignatureKey} = groups_inside(A),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(A, #{})),
+    #{extensions := [_, Pub], group_context := Context} = GroupInfo,
+    [First, Parent, {leaf, B}] = fuin_group:tree(A),
+    Nodes = [First, Parent, {leaf, B#{credential := {basic, ~"z"}}}],
+    {ok, Tree} = fuin_tree:from_nodes(Nodes, 8),
+    Forged = fuin_welcome:sign(Suite, SignatureKey, GroupInfo#{
+        group_context := Context#{tree_hash := fuin_tree:hash(Suite, Tree)},
+        extensions := [{2, fuin_encode:ratchet_tree(Nodes)}, Pub]
+    }),
+    {KeyPackage, Private} = member(Suite, ~"c"),
+    ?assertEqual({error, signature}, fuin_group:enter(Forged, KeyPackage, Private, #{})).
+
+%% What the group asks of its members is asked of those the GroupInfo names
+%% and of the one who comes in, each on its own.
+capable_test() ->
+    {Suite, #{~"a" := A}} = created(1, #{}),
+    #{signature_key := SignatureKey} = groups_inside(A),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(A, #{})),
+    #{group_context := Context} = GroupInfo,
+    Asking = fuin_welcome:sign(Suite, SignatureKey, GroupInfo#{
+        group_context := Context#{extensions := [asked()]}
+    }),
+    {Able, AblePrivate} = able(Suite, ~"b"),
+    ?assertEqual({error, capabilities}, fuin_group:enter(Asking, Able, AblePrivate, #{})),
+    {First, FirstPrivate} = able(Suite, ~"a"),
+    {ok, Group} = fuin_group:create(Suite, ~"group", First, FirstPrivate, #{}),
+    {#{~"a" := Strict}, undefined} = committed(#{~"a" => Group}, ~"a", #{
+        proposals => [{extensions, [asked()]}]
+    }),
+    {group_info, Asked} = wire(fuin_group:group_info(Strict, #{})),
+    {Plain, PlainPrivate} = member(Suite, ~"c"),
+    ?assertEqual({error, capabilities}, fuin_group:enter(Asked, Plain, PlainPrivate, #{})),
+    {ok, Commit, _} = fuin_group:enter(Asked, Able, AblePrivate, #{}),
+    ?assertMatch({ok, {entered, 1, undefined}, _}, fuin_group:handle(Strict, Commit, taking(#{}))).

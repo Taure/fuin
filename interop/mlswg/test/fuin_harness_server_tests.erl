@@ -50,8 +50,8 @@ client_test_() ->
             fuin_harness_client:create_group(ctx:new(), #{})
         ),
         ?_assertThrow(
-            {grpc_error, {~"12", ~"fuin refuses external commits, see ADR 0003"}},
-            fuin_harness_client:external_join(ctx:new(), #{})
+            {grpc_error, {~"12", ~"fuin refuses ReInit, see ADR 0003"}},
+            fuin_harness_client:re_init_proposal(ctx:new(), #{})
         )
     ]}.
 

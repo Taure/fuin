@@ -17,6 +17,8 @@ through `fuin_suite:mac/3`.
     psk_secret/2,
     exporter/5,
     external_key_pair/2,
+    init_to/2,
+    init_from/3,
     confirmation_tag/3,
     check_confirmation_tag/4,
     sender_data/3
@@ -24,9 +26,12 @@ through `fuin_suite:mac/3`.
 
 -export_type([epoch/0]).
 
+-define(EXTERNAL_INIT, ~"MLS 1.0 external init secret").
+
 -doc """
 The secrets of one epoch. `encryption` goes to `fuin_secret_tree:new/3` and is
-not kept after that. `init` is kept for the next epoch only.
+not kept after that. `init` is kept for the next epoch only, and `external`
+for this one.
 """.
 -type epoch() :: #{
     init := binary(),
@@ -122,6 +127,34 @@ exporter(Suite, Exporter, Label, Context, Length) ->
 -spec external_key_pair(fuin_suite:t(), binary()) -> fuin_hpke:key_pair().
 external_key_pair(Suite, External) ->
     fuin_hpke:derive_key_pair(Suite, External).
+
+-doc """
+An init secret for whoever comes into a group by a commit of its own, section
+8.3, and what goes in the ExternalInit proposal so the members come to the
+same one. `ExternalPub` is the public key of `external_key_pair/2`, as the
+group published it.
+""".
+-spec init_to(fuin_suite:t(), ExternalPub :: binary()) ->
+    {ok, KemOutput :: binary(), Init :: binary()} | {error, invalid_key}.
+init_to(Suite, ExternalPub) ->
+    try
+        fuin_hpke:export_to(Suite, ExternalPub, <<>>, ?EXTERNAL_INIT, fuin_suite:nh(Suite))
+    catch
+        error:_ -> error(badarg)
+    end.
+
+-doc "The init secret an ExternalInit proposal stands for, from the external secret of the epoch.".
+-spec init_from(fuin_suite:t(), External :: binary(), KemOutput :: binary()) ->
+    {ok, Init :: binary()} | {error, invalid_key}.
+init_from(Suite, External, KemOutput) ->
+    try
+        {_, Private} = external_key_pair(Suite, External),
+        fuin_hpke:export_from(
+            Suite, KemOutput, Private, <<>>, ?EXTERNAL_INIT, fuin_suite:nh(Suite)
+        )
+    catch
+        error:_ -> error(badarg)
+    end.
 
 -doc "The tag to send. A tag that was received goes to `check_confirmation_tag/4`.".
 -spec confirmation_tag(fuin_suite:t(), binary(), binary()) -> binary().
