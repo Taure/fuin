@@ -44,6 +44,8 @@ is the name of the function it happened in.
 -define(SUITES, [1, 2, 3, 4, 5, 6, 7]).
 -define(HOUR, 3600).
 -define(DAY, 86400).
+%% The nodes of the largest tree `fuin_group` takes unless told otherwise.
+-define(MAX_NODES, 2 * 65536 - 1).
 
 -spec new() -> items().
 new() ->
@@ -113,7 +115,7 @@ done(group_info, #{state_id := Id} = Request, Items) ->
     maybe
         {ok, #{group := Group}} ?= state(Id, Items),
         External = maps:get(external_tree, Request, false),
-        Message = fuin_group:info(Group, #{ratchet_tree => not External}),
+        Message = fuin_group:group_info(Group, #{ratchet_tree => not External}),
         Tree =
             case External of
                 true -> fuin_encode:ratchet_tree(fuin_group:tree(Group));
@@ -263,7 +265,7 @@ done(handle_commit, #{state_id := Id, commit := Bin} = Request, Items) ->
         Held = #{psks => Psks, now => seconds()},
         {ok, Group1} ?= taken(maps:get(proposal, Request, []), Group, Wire, Held),
         {ok, Message} ?= handshake(Bin, Wire),
-        {ok, Event, Group2} ?= fuin_group:handle(Group1, Message, Held#{external => true}),
+        {ok, Event, Group2} ?= fuin_group:handle(Group1, Message, let_in(Message, Held)),
         ok ?= commit(Event),
         {ok, epoch(Id, Group2), kept(Id, moved(State#{group := Group1}, Group2), Items)}
     else
@@ -316,6 +318,16 @@ handshake(Bin, Wire) ->
             {error, wire};
         {error, Reason} ->
             {error, Reason}
+    end.
+
+%% Whoever comes in by a commit of their own is let in, in the place the
+%% commit says: this client has no one to ask who may.
+-spec let_in(fuin_wire:message(), fuin_group:handle_options()) -> fuin_group:handle_options().
+let_in(Message, Held) ->
+    case fuin_group:entering(Message) of
+        {ok, _, undefined} -> Held#{external => join};
+        {ok, _, Leaf} when is_integer(Leaf) -> Held#{external => {replace, Leaf}};
+        _ -> Held
     end.
 
 proposal({ok, {proposal, _, _}, Group}, _) -> {ok, Group};
@@ -480,7 +492,7 @@ prior(true, Identity, #{extensions := Carried}, Opts) ->
         {ok, Nodes} ?=
             case {Opts, [Data || {2, Data} <- Carried]} of
                 {#{tree := Tree}, _} -> {ok, Tree};
-                {_, [Data]} -> fuin_decode:ratchet_tree(Data);
+                {_, [Data]} -> fuin_decode:ratchet_tree(Data, ?MAX_NODES);
                 {_, _} -> {error, no_tree}
             end,
         [Leaf] ?=

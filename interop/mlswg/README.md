@@ -38,7 +38,8 @@ The scenario files:
 - `external_join`: coming into a group by a commit of one's own, from a
   GroupInfo: plain, with an external PSK, with the tree beside the GroupInfo,
   into a group of four, and again in place of the leaf one had. fuin takes
-  such a commit only when its caller says so, and this client always does.
+  such a commit only when its caller says so, and this client always does,
+  for whichever leaf the commit replaces.
 - `together`: our own. Add, Remove, Update, GroupContextExtensions and two
   external PSKs in one commit, then a message from the member who joined.
 - `refused`: `all_together_alice_proposes` and `all_together_bob_proposes`
