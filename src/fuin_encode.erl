@@ -21,6 +21,7 @@ without the other fails.
     sender_data_aad/3,
     sender_data/1,
     key_package/1,
+    key_package_tbs/1,
     leaf_node/1,
     leaf_node_tbs/2,
     leaf_hash_input/2,
@@ -31,6 +32,8 @@ without the other fails.
     commit/1,
     group_context/1,
     group_info/1,
+    group_info_tbs/1,
+    required_capabilities/1,
     group_secrets/1,
     ratchet_tree/1
 ]).
@@ -217,19 +220,32 @@ hpke_ciphertext({KemOutput, Ciphertext}) ->
     <<(vec(KemOutput))/binary, (vec(Ciphertext))/binary>>.
 
 -spec group_info(fuin_wire:group_info()) -> binary().
-group_info(#{
+group_info(#{signature := Signature} = GroupInfo) ->
+    <<(group_info_tbs(GroupInfo))/binary, (vec(Signature))/binary>>.
+
+-doc "GroupInfoTBS, what the signature of a GroupInfo covers.".
+-spec group_info_tbs(fuin_wire:group_info()) -> binary().
+group_info_tbs(#{
     group_context := Context,
     extensions := Extensions,
     confirmation_tag := Tag,
-    signer := Signer,
-    signature := Signature
+    signer := Signer
 }) ->
     <<
         (group_context(Context))/binary,
         (extensions(Extensions))/binary,
         (vec(Tag))/binary,
-        (number(32, Signer))/binary,
-        (vec(Signature))/binary
+        (number(32, Signer))/binary
+    >>.
+
+-spec required_capabilities(fuin_wire:required()) -> binary().
+required_capabilities(#{
+    extensions := Extensions, proposals := Proposals, credentials := Credentials
+}) ->
+    <<
+        (numbers(16, Extensions))/binary,
+        (numbers(16, Proposals))/binary,
+        (numbers(16, Credentials))/binary
     >>.
 
 -spec group_context(fuin_wire:group_context()) -> binary().
@@ -256,21 +272,24 @@ extensions(Extensions) ->
     many([<<(number(16, Type))/binary, (vec(Data))/binary>> || {Type, Data} <:- Extensions]).
 
 -spec key_package(fuin_wire:key_package()) -> binary().
-key_package(#{
+key_package(#{signature := Signature} = KeyPackage) ->
+    <<(key_package_tbs(KeyPackage))/binary, (vec(Signature))/binary>>.
+
+-doc "KeyPackageTBS, what the signature of a key package covers.".
+-spec key_package_tbs(fuin_wire:key_package()) -> binary().
+key_package_tbs(#{
     version := Version,
     cipher_suite := Suite,
     init_key := InitKey,
     leaf_node := Leaf,
-    extensions := Extensions,
-    signature := Signature
+    extensions := Extensions
 }) ->
     <<
         (number(16, Version))/binary,
         (number(16, Suite))/binary,
         (vec(InitKey))/binary,
         (leaf_node(Leaf))/binary,
-        (extensions(Extensions))/binary,
-        (vec(Signature))/binary
+        (extensions(Extensions))/binary
     >>.
 
 -spec leaf_node(fuin_wire:leaf_node()) -> binary().

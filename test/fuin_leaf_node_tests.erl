@@ -73,3 +73,99 @@ unbound_test() ->
     Bound = fuin_leaf_node:sign(Suite, CommitKey, Commit, {~"group", 0}),
     ?assert(fuin_leaf_node:verify(Suite, Bound, {~"group", 0})),
     ?assertNot(fuin_leaf_node:verify(Suite, Bound, none)).
+
+%% Section 7.3: what a leaf must be before it goes in a tree.
+suits_test_() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {Key, _} = fuin_hpke:derive_key_pair(Suite, ~"input keying material"),
+    {_, Base} = leaf(Suite, {key_package, 10, 20}),
+    Leaf = Base#{encryption_key := Key},
+    #{capabilities := Capabilities} = Leaf,
+    None = fuin_leaf_node:no_rules(),
+    Required = fun(Extensions, Proposals, Credentials) ->
+        None#{
+            required := #{
+                extensions => Extensions, proposals => Proposals, credentials => Credentials
+            }
+        }
+    end,
+    Able = Leaf#{
+        capabilities := Capabilities#{
+            extensions := [16#F001], proposals := [16#F002], credentials := [1, 16#F003]
+        }
+    },
+    [
+        ?_assertEqual(Expected, fuin_leaf_node:suits(Suite, Changed, Place, Rules))
+     || {Expected, Changed, Place, Rules} <- [
+            {ok, Leaf, key_package, None},
+            {ok, Leaf, tree, None},
+            {ok, Leaf#{source := update}, update, None},
+            {ok, Leaf#{source := update}, tree, None},
+            {ok, Leaf#{source := {commit, ~"hash"}}, commit, None},
+            {ok, Leaf#{source := {commit, ~"hash"}}, tree, None},
+            {{error, source}, Leaf, update, None},
+            {{error, source}, Leaf, commit, None},
+            {{error, source}, Leaf#{source := update}, key_package, None},
+            {{error, source}, Leaf#{source := update}, commit, None},
+            {{error, source}, Leaf#{source := {commit, ~"hash"}}, key_package, None},
+            {{error, source}, Leaf#{source := {commit, ~"hash"}}, update, None},
+            {{error, credential}, Leaf#{credential := {x509, [~"certificate"]}}, tree, None},
+            {
+                {error, credential},
+                Leaf#{capabilities := Capabilities#{credentials := []}},
+                tree,
+                None
+            },
+            {
+                {error, credential},
+                Leaf#{capabilities := Capabilities#{credentials := [2]}},
+                tree,
+                None
+            },
+            {ok, Leaf, tree, Required([1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6, 7], [1])},
+            {{error, capabilities}, Leaf, tree, Required([0], [], [])},
+            {{error, capabilities}, Leaf, tree, Required([6], [], [])},
+            {{error, capabilities}, Leaf, tree, Required([], [0], [])},
+            {{error, capabilities}, Leaf, tree, Required([], [8], [])},
+            {{error, capabilities}, Leaf, tree, Required([], [], [2])},
+            {ok, Able, tree, Required([16#F001], [16#F002], [16#F003])},
+            {{error, capabilities}, Able, tree, Required([16#F001, 16#F004], [16#F002], [])},
+            {{error, capabilities}, Able, tree, Required([16#F001], [16#F002, 16#F004], [])},
+            {{error, capabilities}, Able, tree, Required([], [], [16#F003, 16#F004])},
+            {ok, Able#{extensions := [{16#F001, ~"data"}]}, tree, None},
+            {ok, Leaf#{extensions := [{2, ~"data"}]}, tree, None},
+            {{error, extensions}, Leaf#{extensions := [{16#F001, ~"data"}]}, tree, None},
+            {
+                {error, extensions},
+                Able#{extensions := [{16#F001, <<>>}, {16#F002, <<>>}]},
+                tree,
+                None
+            },
+            {ok, Leaf, key_package, None#{now := 10}},
+            {ok, Leaf, key_package, None#{now := 20}},
+            {{error, lifetime}, Leaf, key_package, None#{now := 9}},
+            {{error, lifetime}, Leaf, key_package, None#{now := 21}},
+            {{error, lifetime}, Leaf, tree, None#{now := 21}},
+            {ok, Leaf#{source := update}, update, None#{now := 21}},
+            {ok, Leaf#{source := {commit, ~"hash"}}, commit, None#{now := 0}},
+            {{error, invalid_key}, Leaf#{encryption_key := ~"encryption key"}, tree, None},
+            {{error, invalid_key}, Leaf#{encryption_key := <<0:256>>}, tree, None}
+        ]
+    ].
+
+%% The first thing wrong is the one named.
+order_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {_, Leaf} = leaf(Suite, {key_package, 10, 20}),
+    Rules = (fuin_leaf_node:no_rules())#{now := 30},
+    Wrong = Leaf#{credential := {x509, []}, extensions := [{16#F001, <<>>}]},
+    ?assertEqual({error, credential}, fuin_leaf_node:suits(Suite, Wrong, update, Rules)),
+    Basic = Wrong#{credential := {basic, ~"alice"}},
+    ?assertEqual({error, extensions}, fuin_leaf_node:suits(Suite, Basic, update, Rules)),
+    Plain = Basic#{extensions := []},
+    ?assertEqual({error, source}, fuin_leaf_node:suits(Suite, Plain, update, Rules)),
+    ?assertEqual({error, lifetime}, fuin_leaf_node:suits(Suite, Plain, key_package, Rules)),
+    ?assertEqual(
+        {error, invalid_key},
+        fuin_leaf_node:suits(Suite, Plain, key_package, Rules#{now := 15})
+    ).

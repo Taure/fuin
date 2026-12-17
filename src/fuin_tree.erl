@@ -35,6 +35,7 @@ proposals decides how large a group may get.
     filtered/2,
     rekey/4,
     place/3,
+    distinct/1,
     validate/3
 ]).
 
@@ -395,6 +396,8 @@ validate(Suite, Tree, GroupId) ->
         chained(Suite, Tree)
     end.
 
+-doc "Whether no two members share a signature key and no two nodes an encryption key.".
+-spec distinct(t()) -> ok | {error, duplicate_key}.
 distinct(#{nodes := Nodes} = Tree) ->
     Signature = [Key || {_, #{signature_key := Key}} <- members(Tree)],
     Encryption = [Key || _ := {_, #{encryption_key := Key}} <- Nodes],

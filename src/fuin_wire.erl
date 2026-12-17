@@ -57,6 +57,7 @@ The rules:
     parent_node/0,
     tree_node/0,
     ratchet_tree/0,
+    required/0,
     message/0
 ]).
 
@@ -226,6 +227,9 @@ The rules:
     parent_hash := binary(),
     unmerged_leaves := [u32()]
 }.
+
+-doc "The body of a `required_capabilities` extension, section 11.1.".
+-type required() :: #{extensions := [u16()], proposals := [u16()], credentials := [u16()]}.
 
 -type tree_node() :: {leaf, leaf_node()} | {parent, parent_node()}.
 

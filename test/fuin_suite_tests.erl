@@ -268,3 +268,18 @@ suites() ->
         end
      || Id <- lists:seq(1, 7)
     ].
+
+%% A fresh key pair signs and verifies, and no two are alike.
+key_pair_test_() ->
+    [
+        {integer_to_list(Id), fun() ->
+            {ok, Suite} = fuin_suite:find(Id),
+            {Public, Private} = fuin_suite:key_pair(Suite),
+            {Other, _} = fuin_suite:key_pair(Suite),
+            Signature = fuin_suite:sign(Suite, Private, ~"message"),
+            ?assert(fuin_suite:verify(Suite, Public, ~"message", Signature)),
+            ?assertNot(fuin_suite:verify(Suite, Other, ~"message", Signature)),
+            ?assertNotEqual(Public, Other)
+        end}
+     || Id <- lists:seq(1, 7)
+    ].
