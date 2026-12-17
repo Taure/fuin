@@ -102,6 +102,22 @@ check_test_() ->
             ?_assertNotEqual(InitKey, maps:get(init_key, Other))
         ].
 
+%% The leaf has a signature of its own, and the one over the key package does
+%% not stand in for it.
+leaf_test() ->
+    Suite = suite(1),
+    {KeyPackage, #{signature := Private}} = made(Suite),
+    #{leaf_node := Leaf} = KeyPackage,
+    Changed = KeyPackage#{leaf_node := Leaf#{credential := {basic, ~"bob"}}},
+    Signed = Changed#{
+        signature := fuin_crypto:sign_with_label(
+            Suite, Private, ~"KeyPackageTBS", fuin_encode:key_package_tbs(Changed)
+        )
+    },
+    ?assertEqual(
+        {error, signature}, fuin_key_package:check(Suite, Signed, fuin_leaf_node:no_rules())
+    ).
+
 %% The private signature key is a secret, and so nothing of a call that fails
 %% reaches the exception.
 bare_test_() ->

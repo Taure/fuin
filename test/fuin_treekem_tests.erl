@@ -441,6 +441,20 @@ join_test() ->
         {error, path_secret}, fuin_treekem:join(Suite, Tree2, #{6 => Private}, 3, 0, Old)
     ).
 
+%% The nodes a new member shares with the committer are counted from the
+%% committer's leaf, wherever that is.
+far_test() ->
+    Group = #group{suite = Suite, members = Members} = group(1, 4),
+    #{0 := {SignatureKey, _}, 2 := {_, Third}} = Members,
+    #{tree := Once, path_secrets := [{1, _}, {3, High}]} = sent(Group, 1, #{}, []),
+    {ok, Keys} = fuin_treekem:join(Suite, Once, #{4 => Third}, 2, 1, High),
+    ?assertEqual([3, 4], lists:sort(maps:keys(Keys))),
+    #{tree := Tree1, keys := Keys0} = sent(Group, 0, #{}, []),
+    Next = Group#group{tree = Tree1, members = Members#{0 := {SignatureKey, maps:get(0, Keys0)}}},
+    #{tree := Twice, path_secrets := [{5, _}, {3, Top}]} = sent(Next, 2, #{}, []),
+    {ok, Mine} = fuin_treekem:join(Suite, Twice, #{0 => maps:get(0, Keys0)}, 0, 2, Top),
+    ?assertEqual([0, 3], lists:sort(maps:keys(Mine))).
+
 %% A commit signed with a key that is not the leaf's would be refused by
 %% everyone else, so it is not made.
 signer_test() ->
