@@ -76,8 +76,8 @@ if [ -n "$peer" ]; then
 fi
 
 rm -rf "$out"
-mkdir -p "$out/configs"
-"$here/scenarios.escript" configs "$here/upstream/interop/configs" "$out/configs"
+mkdir -p "$out/configs" "$out/drawn"
+"$here/scenarios.escript" configs "$here/upstream/interop/configs" "$out/configs" "$out/drawn"
 cp "$here"/configs/*.json "$out/configs/"
 
 docker network create --internal \
@@ -119,22 +119,32 @@ failed=0
 for suite in "${suites[@]}"; do
     # Suite 0 is all of them to the runner.
     if [ "$suite" -eq 0 ]; then count=7; else count=1; fi
-    for config in "$out"/configs/*.json; do
+    for config in "$out"/configs/*.json "$out"/drawn/*.json; do
         name=$(basename "$config" .json)
         run="$name${peer:+.$peer.$suite}"
+        # A scenario in drawn/ has hundreds of members. The runner hands them
+        # to the clients one way, which it draws, and is given longer.
+        ways=all
+        drawn=()
+        limit=240
+        if [ "$(dirname "$config")" = "$out/drawn" ]; then
+            ways=drawn
+            drawn=(-random)
+            limit=$((count * 600))
+        fi
         code=0
         (
             ulimit -f 65536
-            exec timeout -k 10 240 docker run --rm --name "$tag-runner" "${sandbox[@]}" \
-                -v "$out/configs":/configs:ro "$runner" \
-                "${clients[@]}" -suite "$suite" -config "/configs/$name.json"
+            exec timeout -k 10 "$limit" docker run --rm --name "$tag-runner" "${sandbox[@]}" \
+                -v "$(dirname "$config")":/configs:ro "$runner" \
+                "${clients[@]}" "${drawn[@]}" -suite "$suite" -config "/configs/$name.json"
         ) >"$out/$run.result" 2>"$out/$run.log" || code=$?
         docker rm -f "$tag-runner" >/dev/null 2>&1 || true
         checked=0
         # The runner ends with 1 when a run stopped, and some must: the check
         # is given how it ended and says whether that is right.
         summary=$("$here/scenarios.escript" check "$config" "$out/$run.result" \
-            "$count" "$((${#clients[@]} / 2))" "$code" 2>&1) || checked=$?
+            "$count" "$((${#clients[@]} / 2))" "$code" "$ways" 2>&1) || checked=$?
         if [ "$checked" -eq 0 ]; then
             echo "$run: ok, $summary"
         else

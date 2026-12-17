@@ -137,6 +137,61 @@ nothing_test() ->
         fuin_harness_runs:check(#{~"pair" => ~"steps"}, #{~"pair" => []}, Asked)
     ).
 
+%% One way to hand the members out for each suite and handshake, drawn by
+%% the runner: the count is known, and with two clients each run has both.
+drawn_test() ->
+    Drawn = fun(Suites, Actors) ->
+        #{
+            Script => [
+                #{~"cipher_suite" => Suite, ~"encrypt_flag" => Encrypted, ~"actors" => Named}
+             || Suite <- Suites, Encrypted <- [true, false]
+            ]
+         || Script := Named <- Actors
+        }
+    end,
+    Pair = #{~"alice" => ~"fuin", ~"bob" => ~"OpenMLS"},
+    Three = #{~"alice" => ~"OpenMLS", ~"bob" => ~"fuin", ~"carol" => ~"fuin"},
+    Mine = fun(Named) -> #{Name => ~"fuin" || Name := _ <- Named} end,
+    Asked = fun(Suites, Clients) -> (asked(Suites, Clients, 0))#{ways => drawn} end,
+    ?assertMatch(
+        #{runs := 28, mixed := 0, failures := []},
+        check(
+            Drawn(lists:seq(1, 7), #{~"pair" => Mine(Pair), ~"three" => Mine(Three)}), Asked(7, 1)
+        )
+    ),
+    ?assertMatch(
+        #{runs := 4, mixed := 4, failures := []},
+        check(Drawn([2], #{~"pair" => Pair, ~"three" => Three}), Asked(1, 2))
+    ),
+    [_] = failures(Drawn([2], #{~"pair" => Mine(Pair), ~"three" => Three}), Asked(1, 2)),
+    [_, _] = failures(Drawn([2, 2], #{~"pair" => Pair, ~"three" => Three}), Asked(1, 2)),
+    [_, _] = failures(Drawn([2], #{~"pair" => Pair, ~"three" => Three}), asked(1, 2, 0)),
+    [_, _] = failures(runs([2], [~"fuin", ~"OpenMLS"]), Asked(1, 2)).
+
+%% A failed run of many members says how many each client got.
+crowd_test() ->
+    Actors =
+        #{
+            <<"actor", (integer_to_binary(Each))/binary>> => Client
+         || {Client, Count} <- [{~"fuin", 12}, {~"OpenMLS", 5}],
+            Each <- lists:seq(Count, 2 * Count - 1)
+        },
+    Run = fun(Encrypted) ->
+        #{~"cipher_suite" => 2, ~"encrypt_flag" => Encrypted, ~"actors" => Actors}
+    end,
+    Steps = [#{~"actor" => Actor, ~"action" => ~"createKeyPackage"} || Actor := _ <- Actors],
+    #{failures := [Failure, Ended]} = fuin_harness_runs:check(
+        #{~"crowd" => Steps},
+        #{~"crowd" => [Run(true), failed(Run(false))]},
+        (asked(1, 2, 0))#{ways => drawn}
+    ),
+    ?assertEqual(
+        <<"crowd: suite 2, encrypted handshake false, 5 members to OpenMLS ",
+            "12 members to fuin step 3: no ??">>,
+        iolist_to_binary(Failure)
+    ),
+    ?assertEqual(~"the runner ended with 0, not 1", iolist_to_binary(Ended)).
+
 asked(Suites, Clients, Code) ->
     #{suites => Suites, clients => Clients, code => Code, refused => #{}}.
 

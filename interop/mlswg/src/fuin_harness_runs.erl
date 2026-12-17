@@ -9,6 +9,11 @@ known before the runner says anything, and so is the number of them that have
 both clients in the group. A runner that ran nothing, ran the same pairing
 twice or paired nothing does not pass.
 
+A scenario of hundreds of members cannot run every way. The runner draws one
+way for each suite and each handshake, and with two clients every such run
+has both in the group: that one client gets every member by chance does not
+happen, so a run where it did is a failure.
+
 A run must pass, with one exception. A scenario may name members who do what
 fuin refuses to do, each with the step at which it does it. A run in which
 fuin is one of them must end with that refusal, at the first such step, and
@@ -25,13 +30,15 @@ else is a failure too.
 -doc """
 What was asked of the runner and how it ended. `refused` has, for a scenario,
 the members who must not be fuin for it to pass, each with the step at which
-fuin refuses.
+fuin refuses. `ways` is `drawn` when the runner hands the members out one
+way of its choosing, and `all`, or left out, when it does so every way.
 """.
 -type asked() :: #{
     suites := pos_integer(),
     clients := pos_integer(),
     code := integer(),
-    refused := #{binary() => [{binary(), non_neg_integer()}]}
+    refused := #{binary() => [{binary(), non_neg_integer()}]},
+    ways => all | drawn
 }.
 
 -type verdict() :: #{
@@ -43,6 +50,9 @@ fuin refuses.
 }.
 
 -define(REFUSAL, ~"rpc error: code = InvalidArgument desc = psk").
+
+%% Past this many members a failed run is told by how many each client got.
+-define(NAMED, 16).
 
 -spec check(term(), term(), asked()) -> verdict().
 check(Scripts, Results, #{code := Code} = Asked) when
@@ -84,9 +94,7 @@ checked(Script, Steps, Results, Asked) when is_list(Steps), is_list(Results) ->
     #{suites := Suites, clients := Clients, refused := Refused} = Asked,
     Refusing = maps:get(Script, Refused, []),
     Members = members(Steps),
-    Ways = power(Clients, Members),
-    Runs = 2 * Suites * Ways,
-    Mixed = 2 * Suites * (Ways - Clients),
+    {Runs, Mixed} = due_runs(maps:get(ways, Asked, all), Suites, Clients, Members),
     Kinds = [kind(Result, Members, Clients) || Result <- Results],
     Ends = [ended(Result, Members, Refusing) || Result <- Results],
     Different = length(
@@ -177,6 +185,15 @@ acting(#{~"actor" := Actor}) ->
 acting(_) ->
     [].
 
+%% The runs to expect, and those of them with both clients in the group.
+due_runs(all, Suites, Clients, Members) ->
+    Ways = power(Clients, Members),
+    {2 * Suites * Ways, 2 * Suites * (Ways - Clients)};
+due_runs(drawn, Suites, 1, _) ->
+    {2 * Suites, 0};
+due_runs(drawn, Suites, _, _) ->
+    {2 * Suites, 2 * Suites}.
+
 power(_, 0) -> 1;
 power(Base, Times) -> Base * power(Base, Times - 1).
 
@@ -208,6 +225,13 @@ failure(#{~"error" := Error}) ->
 failure(_) ->
     "a run that is not an object".
 
+actors(Actors) when is_map(Actors), map_size(Actors) > ?NAMED ->
+    [
+        io_lib:format("~b members to ~s ", [
+            length([Actor || Actor := Given <- Actors, Given =:= Client]), shown(Client)
+        ])
+     || Client <- lists:usort(maps:values(Actors))
+    ];
 actors(Actors) when is_map(Actors) ->
     [[shown(Actor), $=, shown(Client), $\s] || Actor := Client <- maps:iterator(Actors, ordered)];
 actors(_) ->
