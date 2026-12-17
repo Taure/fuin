@@ -60,7 +60,9 @@ no_rules() ->
 Section 7.3, as far as a leaf can be judged without the tree it goes in: a
 basic credential, support for what the group requires, no extension it does
 not claim to know, the source that fits where it was found, a lifetime that
-holds, and an encryption key that can be encrypted to.
+holds, and an encryption key that can be encrypted to. The lifetime is that of
+a key package and is held against the time only where a key package is taken:
+a member's leaf stays in the tree long after.
 
 It does not check the signature, see `verify/3`, nor that its keys are new to
 the tree. Nor does it ask that the capabilities list the suite of the group:
@@ -82,7 +84,7 @@ suits(Suite, Leaf, Place, #{required := Required, now := Now}) ->
         ok ?= check(capable(Capabilities, Required), capabilities),
         ok ?= check(capable(Capabilities, claimed(Extensions)), extensions),
         ok ?= check(placed(Source, Place), source),
-        ok ?= check(alive(Source, Now), lifetime),
+        ok ?= check(Place =/= key_package orelse alive(Source, Now), lifetime),
         check(fuin_hpke:valid(Suite, Key), invalid_key)
     end.
 
