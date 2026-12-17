@@ -777,3 +777,38 @@ path_test() ->
     ?assertEqual({ok, Top}, fuin_tree:key(Again, 3)),
     Last = fuin_leaf_node:sign(Suite, PrivateC, C#{source := {commit, Next}}, {~"group", 2}),
     ?assertEqual(ok, fuin_tree:validate(Suite, fuin_tree:place(Again, 2, Last), ~"group")).
+
+%% A leaf that joins after two commits is unmerged at a parent on the far side
+%% of the first committer. The parent hash above was taken before it joined,
+%% so the check takes the leaf and its mention back out, two levels down.
+late_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    Members = [
+        begin
+            {Private, Leaf} = keys(Suite, <<"m", (integer_to_binary(N))/binary>>),
+            {Private,
+                fuin_leaf_node:sign(Suite, Private, Leaf#{source := {key_package, 0, 1}}, none)}
+        end
+     || N <- lists:seq(0, 7)
+    ],
+    Seven = lists:join(undefined, [{leaf, Leaf} || {_, Leaf} <- lists:droplast(Members)]),
+    [First, _, _, _, Fifth, _, _, {_, Last}] = Members,
+    Signed = fun(Tree, Index, {Private, Leaf}) ->
+        {ok, Keyed, Hash} = fuin_tree:rekey(Suite, Tree, Index, [fresh(), fresh(), fresh()]),
+        fuin_tree:place(
+            Keyed,
+            Index,
+            fuin_leaf_node:sign(
+                Suite,
+                Private,
+                Leaf#{source := {commit, Hash}, encryption_key := fresh()},
+                {~"group", Index}
+            )
+        )
+    end,
+    Twice = Signed(Signed(built(Seven), 4, Fifth), 0, First),
+    ?assertEqual(ok, fuin_tree:validate(Suite, Twice, ~"group")),
+    {7, Late} = fuin_tree:add(Twice, Last),
+    ?assertMatch({parent, #{unmerged_leaves := [7]}}, lists:nth(12, fuin_tree:to_nodes(Late))),
+    ?assertMatch({parent, #{unmerged_leaves := [7]}}, lists:nth(8, fuin_tree:to_nodes(Late))),
+    ?assertEqual(ok, fuin_tree:validate(Suite, Late, ~"group")).

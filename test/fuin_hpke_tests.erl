@@ -158,6 +158,16 @@ bad_keys(Suite) ->
         <<4, (binary:copy(<<0>>, Size))/binary>>
     ].
 
+%% One is the smallest scalar a P-curve takes, and its public key is the base
+%% point.
+least_test_() ->
+    [
+        ?_assertMatch(
+            <<4, _:Size/binary>>, fuin_hpke:public(suite(Id), <<1:(Scalar * 8)>>)
+        )
+     || {Id, Scalar, Size} <- [{2, 32, 64}, {5, 66, 132}, {7, 48, 96}]
+    ].
+
 private_key_test_() ->
     [
         {
