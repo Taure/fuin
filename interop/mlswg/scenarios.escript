@@ -19,13 +19,20 @@ refused() ->
 files() ->
     ["welcome_join", "application", "commit", "external_join"].
 
-main(["configs", From, To]) ->
+%% One scenario of hundreds of members. The runner hands them to the clients
+%% one way, which it draws, and not every way there is.
+drawn() ->
+    ["deep_random"].
+
+main(["configs", From, To, Drawn]) ->
     Left = lists:append([written(File, From, To) || File <- files()]),
     [] = maps:keys(refused()) -- [Script || {Script, _} <- Left],
     ok = file:write_file(
         filename:join(To, "refused.json"), json:encode(#{~"scripts" => maps:from_list(Left)})
-    );
-main(["check", Config, Result, Suites, Clients, Code]) ->
+    ),
+    [[] = written(File, From, Drawn) || File <- drawn()],
+    ok;
+main(["check", Config, Result, Suites, Clients, Code, Ways]) ->
     true = code:add_patha(
         filename:join([
             filename:dirname(escript:script_name()),
@@ -41,7 +48,8 @@ main(["check", Config, Result, Suites, Clients, Code]) ->
             suites => list_to_integer(Suites),
             clients => list_to_integer(Clients),
             code => list_to_integer(Code),
-            refused => refused()
+            refused => refused(),
+            ways => ways(Ways)
         }),
     [io:format("  ~s~n", [Failure]) || Failure <- Failures],
     case Failures of
@@ -57,10 +65,14 @@ main(["check", Config, Result, Suites, Clients, Code]) ->
 main(_) ->
     io:format(
         standard_error,
-        "scenarios.escript configs From To | check Config Result Suites Clients Code~n",
+        "scenarios.escript configs From To Drawn | "
+        "check Config Result Suites Clients Code all|drawn~n",
         []
     ),
     halt(2).
+
+ways("all") -> all;
+ways("drawn") -> drawn.
 
 written(File, From, To) ->
     Name = File ++ ".json",

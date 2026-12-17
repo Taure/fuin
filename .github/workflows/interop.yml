@@ -45,7 +45,7 @@ jobs:
   mlswg:
     name: mlswg harness
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -68,7 +68,7 @@ jobs:
   mlswg-peers:
     name: mlswg harness (${{ matrix.peer }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

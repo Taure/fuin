@@ -9,6 +9,13 @@ known before the runner says anything, and so is the number of them that have
 both clients in the group. A runner that ran nothing, ran the same pairing
 twice or paired nothing does not pass.
 
+A scenario of hundreds of members cannot run every way. The runner draws one
+way for each suite and each handshake, so what tells two runs apart is the
+suite and the handshake, not who got which member. With two clients every
+such run has both in the group: that one client gets every member by chance
+does not happen, so a run where it did is a failure. That holds for many
+members only, and a scenario of fewer than 64 is not one to draw.
+
 A run must pass, with one exception. A scenario may name members who do what
 fuin refuses to do, each with the step at which it does it. A run in which
 fuin is one of them must end with that refusal, at the first such step, and
@@ -25,13 +32,15 @@ else is a failure too.
 -doc """
 What was asked of the runner and how it ended. `refused` has, for a scenario,
 the members who must not be fuin for it to pass, each with the step at which
-fuin refuses.
+fuin refuses. `ways` is `drawn` when the runner hands the members out one
+way of its choosing, and `all`, or left out, when it does so every way.
 """.
 -type asked() :: #{
     suites := pos_integer(),
     clients := pos_integer(),
     code := integer(),
-    refused := #{binary() => [{binary(), non_neg_integer()}]}
+    refused := #{binary() => [{binary(), non_neg_integer()}]},
+    ways => all | drawn
 }.
 
 -type verdict() :: #{
@@ -43,6 +52,14 @@ fuin refuses.
 }.
 
 -define(REFUSAL, ~"rpc error: code = InvalidArgument desc = psk").
+
+%% Past this many members a failed run is told by how many each client got,
+%% for the first few clients.
+-define(NAMED, 16).
+-define(CLIENTS, 4).
+
+%% The fewest members a scenario has for the runner to draw who gets which.
+-define(DRAWN, 64).
 
 -spec check(term(), term(), asked()) -> verdict().
 check(Scripts, Results, #{code := Code} = Asked) when
@@ -84,14 +101,13 @@ checked(Script, Steps, Results, Asked) when is_list(Steps), is_list(Results) ->
     #{suites := Suites, clients := Clients, refused := Refused} = Asked,
     Refusing = maps:get(Script, Refused, []),
     Members = members(Steps),
-    Ways = power(Clients, Members),
-    Runs = 2 * Suites * Ways,
-    Mixed = 2 * Suites * (Ways - Clients),
+    Ways = maps:get(ways, Asked, all),
+    {Runs, Mixed} = expected(Ways, Suites, Clients, Members),
     Kinds = [kind(Result, Members, Clients) || Result <- Results],
     Ends = [ended(Result, Members, Refusing) || Result <- Results],
     Different = length(
         lists:usort([
-            {Suite, Encrypted, Actors}
+            pairing(Ways, Suite, Encrypted, Actors)
          || #{~"cipher_suite" := Suite, ~"encrypt_flag" := Encrypted, ~"actors" := Actors} <-
                 Results,
             is_map(Actors),
@@ -111,7 +127,10 @@ checked(Script, Steps, Results, Asked) when is_list(Steps), is_list(Results) ->
         mixed => Mixed,
         refused => length([refused || refused <- Ends]),
         stopped => length([Result || Result <- Results, stopped(Result)]),
-        failures => Counts ++
+        failures => [
+            named(Script, io_lib:format("~b members are too few to draw", [Members]))
+         || Ways =:= drawn, Members < ?DRAWN
+        ] ++ Counts ++
             [
                 named(Script, [theirs(Kind), Failure])
              || {Kind, {failed, Failure}} <- lists:zip(Kinds, Ends)
@@ -177,6 +196,19 @@ acting(#{~"actor" := Actor}) ->
 acting(_) ->
     [].
 
+%% The runs to expect, and those of them with both clients in the group.
+expected(all, Suites, Clients, Members) ->
+    Total = power(Clients, Members),
+    {2 * Suites * Total, 2 * Suites * (Total - Clients)};
+expected(drawn, Suites, 1, _) ->
+    {2 * Suites, 0};
+expected(drawn, Suites, _, _) ->
+    {2 * Suites, 2 * Suites}.
+
+%% What no two runs may share.
+pairing(all, Suite, Encrypted, Actors) -> {Suite, Encrypted, Actors};
+pairing(drawn, Suite, Encrypted, _) -> {Suite, Encrypted}.
+
 power(_, 0) -> 1;
 power(Base, Times) -> Base * power(Base, Times - 1).
 
@@ -208,10 +240,23 @@ failure(#{~"error" := Error}) ->
 failure(_) ->
     "a run that is not an object".
 
+actors(Actors) when is_map(Actors), map_size(Actors) > ?NAMED ->
+    Counts = lists:sort(maps:to_list(tally(maps:values(Actors), #{}))),
+    [
+        io_lib:format("~b members to ~s ", [Count, shown(Client)])
+     || {Client, Count} <- lists:sublist(Counts, ?CLIENTS)
+    ] ++
+        [
+            io_lib:format("and ~b more clients ", [length(Counts) - ?CLIENTS])
+         || length(Counts) > ?CLIENTS
+        ];
 actors(Actors) when is_map(Actors) ->
     [[shown(Actor), $=, shown(Client), $\s] || Actor := Client <- maps:iterator(Actors, ordered)];
 actors(_) ->
     [].
+
+tally([], Counts) -> Counts;
+tally([Client | Rest], Counts) -> tally(Rest, Counts#{Client => maps:get(Client, Counts, 0) + 1}).
 
 %% What the runner and the other client say is not to be trusted with a terminal.
 shown(Value) when is_integer(Value) -> integer_to_list(Value);
