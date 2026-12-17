@@ -5,8 +5,10 @@ Messaging Layer Security ([RFC 9420](https://www.rfc-editor.org/rfc/rfc9420)) in
 ## Status
 
 Pre-alpha. It passes the working group's test vectors for all seven cipher
-suites, and it has not been audited or tried against another implementation
-over a wire. Do not protect real traffic with it.
+suites, and it exchanges messages with ts-mls on all seven, with ts-mls's
+ECDSA keys rewritten for three of them. It has not been audited, and it has not
+been run through the working group's interop harness. Do not protect real
+traffic with it.
 
 ## Use
 
@@ -66,6 +68,14 @@ rebar3 eunit
 `scripts/vectors.sh` downloads the test vectors from
 [mlswg/mls-implementations](https://github.com/mlswg/mls-implementations) at a
 pinned commit into `.vectors/`.
+
+```sh
+interop/ts-mls/run.sh
+```
+
+runs a scenario against [ts-mls](https://github.com/LukaJCB/ts-mls), both
+ways, on every cipher suite. Both sides run in containers, so it needs Docker.
+See [interop/ts-mls](https://github.com/Taure/fuin/tree/main/interop/ts-mls).
 
 ## Licence
 

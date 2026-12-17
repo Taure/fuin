@@ -6,3 +6,5 @@ rebar3.crashdump
 *.plt
 doc/
 bom.xml
+interop/ts-mls/node_modules/
+interop/ts-mls/run/
