@@ -44,6 +44,8 @@ not write.
    an Update, the leaf of a path, a commit from outside. The reason is
    `credential`. With one type this held by itself. A commit made here
    leaves out a proposal that waits and would break it, and takes the others.
+   It goes through them in order, Updates before Adds, and holds each
+   against those it took before: the first to come is the one that stays.
 4. **A client says which types it can judge.** `fuin_key_package:new/4` is as
    it was: a basic credential, and a leaf that lists basic and nothing else.
    `new/5` takes the credential whole and the types to list. A caller that

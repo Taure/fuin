@@ -1248,7 +1248,8 @@ soaked(Suite, Mode, Groups, Fresh, Left) ->
 
 %% A commit takes in a new member if an Add waits, and the last Update of
 %% every member it leaves in: a proposal that does not go with the others
-%% costs no more than itself.
+%% costs no more than itself. The Updates here all list what the leaf before
+%% them did, so none of them is the one that does not go.
 spared(Waiting, Inline, Me, Dropped, Welcome) ->
     Adds = [Ref || {Ref, _, {add, _}} <- Waiting] ++ [inline || {add, _} <- Inline],
     ?assertEqual(Adds =/= [], Welcome =/= undefined),

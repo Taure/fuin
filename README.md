@@ -53,7 +53,9 @@ certificates: `fuin_key_package:new/5` takes `{x509, Chain}`, each
 certificate as DER and the member's own first. fuin opens no certificate. A
 caller that lists X.509 among the types it can judge checks every chain it
 meets, with `public_key:pkix_path_validation/3` or its own authority, and
-that the first certificate holds the signature key of the leaf it came in:
+that the first certificate holds the signature key of the leaf it came in.
+The chain has the member's own certificate first, and `public_key` wants it
+last:
 
 ```erlang
 -include_lib("public_key/include/public_key.hrl").
