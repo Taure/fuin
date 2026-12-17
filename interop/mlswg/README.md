@@ -19,11 +19,11 @@ It needs Docker. The results of each scenario file are in `run/`.
 Every scenario runs once with the handshake as PublicMessage and once as
 PrivateMessage. Against itself, on all seven cipher suites. Against another
 implementation, with the members of each scenario handed to the two clients
-in every way:
+in every way, and those of `deep_random` in one:
 
 - [OpenMLS](https://github.com/openmls/openmls), on the three suites its
-  interop client has: 3264 runs, 3000 of them with both in the group.
-- [mls-rs](https://github.com/awslabs/mls-rs), on all seven: 7616 runs, 7000
+  interop client has: 3270 runs, 3006 of them with both in the group.
+- [mls-rs](https://github.com/awslabs/mls-rs), on all seven: 7630 runs, 7014
   of them with both in the group.
 
 The scenario files:
@@ -50,15 +50,22 @@ The scenario files:
   the members who do that are not fuin, and must end with `psk` if one is.
   Against OpenMLS 288 of the 768 runs pass and 480 end that way, against
   mls-rs 672 and 1120 of 1792.
+- `deep_random`: one scenario of 841 members and 1670 steps. Hundreds of
+  Adds and Removes in the commits themselves, hundreds of Updates proposed
+  by one member and committed by another, in a group of up to 70, and
+  members who come in from outside, some in place of their own leaf. There
+  are too many ways to hand that many members out, so the runner draws one,
+  anew for every suite and handshake: two runs a suite, and with another
+  implementation about half the members are fuin in each. The draw differs
+  from run to run, so a failure may not come back on the next. It is a
+  finding until it is explained. The result in `run/` names who got which
+  member, and the next run removes it.
 
 ## What does not
 
 - `branch`, `external_proposals` and `reinit` need ReInit, branching or
   proposals from outside the group. fuin refuses those and the client answers
   them as unimplemented.
-- `deep_random` is one scenario of 650 members that the runner hands to the
-  clients at random. The check here counts every way to hand members out, so
-  it is not run.
 
 ## What it does not show
 
@@ -75,7 +82,8 @@ and mls-rs are Rust code and their own.
   commit and checks each file against a hash. None of it is in this
   repository, which carries no licence for it.
 - The runner is built in a container. Its Go modules are checked against
-  `go.sum`. Two faults in how it pairs clients are fixed there, see ADR 0004.
+  `go.sum`. Two faults in how it pairs clients are fixed there, and when it
+  draws it keeps no record of its calls, see ADR 0004.
 - OpenMLS and mls-rs are each built in a container from the commit its file
   in `peers/` names. The crates are fetched against a lock file and compiled
   with no network, since compiling runs their code. mls-rs keeps no lock
@@ -96,8 +104,8 @@ and mls-rs are Rust code and their own.
   can write.
 - The images are pinned by digest.
 
-`run/` holds the secrets of the run: the runner prints every call. They are
-throwaway. Do not upload it as an artifact.
+`run/` holds the secrets of the run: the runner prints every call, but for
+the scenario it draws. They are throwaway. Do not upload it as an artifact.
 
 ## The client
 
