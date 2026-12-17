@@ -2,8 +2,9 @@
 -moduledoc """
 Reads the wire structs of RFC 9420 into the terms of `fuin_wire`.
 
-Every function takes untrusted bytes and returns `{ok, Term, Rest}` or
-`{error, malformed}`. None raises.
+Every function takes untrusted bytes and returns `{ok, Term}` or
+`{error, malformed}`. None raises. Each takes the whole input: bytes left over
+after the struct are malformed, so nothing unsigned can ride behind a struct.
 
 Reading is strict. A length that is not minimal, an enum value this module
 does not know, an optional that is neither 0 nor 1, and a list whose bytes do
@@ -29,17 +30,52 @@ its size. Limit the size of the input.
     ratchet_tree/1
 ]).
 
--export_type([result/1]).
+-export_type([whole/1]).
 
+-type whole(T) :: {ok, T} | {error, malformed}.
 -type result(T) :: {ok, T, Rest :: binary()} | {error, malformed}.
 
--spec message(binary()) -> result(fuin_wire:message()).
-message(<<1:16, 1:16, Bin/binary>>) -> tagged(public_message, public_message(Bin));
-message(<<1:16, 2:16, Bin/binary>>) -> tagged(private_message, private_message(Bin));
-message(<<1:16, 3:16, Bin/binary>>) -> tagged(welcome, welcome(Bin));
-message(<<1:16, 4:16, Bin/binary>>) -> tagged(group_info, group_info(Bin));
-message(<<1:16, 5:16, Bin/binary>>) -> tagged(key_package, key_package(Bin));
-message(_) -> {error, malformed}.
+-spec message(binary()) -> whole(fuin_wire:message()).
+message(Bin) -> whole(read_message(Bin)).
+
+-spec key_package(binary()) -> whole(fuin_wire:key_package()).
+key_package(Bin) -> whole(read_key_package(Bin)).
+
+-spec leaf_node(binary()) -> whole(fuin_wire:leaf_node()).
+leaf_node(Bin) -> whole(read_leaf_node(Bin)).
+
+-spec proposal(binary()) -> whole(fuin_wire:proposal()).
+proposal(Bin) -> whole(read_proposal(Bin)).
+
+-spec psk_id(binary()) -> whole(fuin_wire:psk_id()).
+psk_id(Bin) -> whole(read_psk_id(Bin)).
+
+-spec commit(binary()) -> whole(fuin_wire:commit()).
+commit(Bin) -> whole(read_commit(Bin)).
+
+-spec group_context(binary()) -> whole(fuin_wire:group_context()).
+group_context(Bin) -> whole(read_group_context(Bin)).
+
+-spec group_info(binary()) -> whole(fuin_wire:group_info()).
+group_info(Bin) -> whole(read_group_info(Bin)).
+
+-doc "The result is a secret. See ADR 0002.".
+-spec group_secrets(binary()) -> whole(fuin_wire:group_secrets()).
+group_secrets(Bin) -> whole(read_group_secrets(Bin)).
+
+-spec ratchet_tree(binary()) -> whole(fuin_wire:ratchet_tree()).
+ratchet_tree(Bin) -> whole(read_ratchet_tree(Bin)).
+
+-spec whole(result(T)) -> whole(T).
+whole({ok, Value, <<>>}) -> {ok, Value};
+whole(_) -> {error, malformed}.
+
+read_message(<<1:16, 1:16, Bin/binary>>) -> tagged(public_message, public_message(Bin));
+read_message(<<1:16, 2:16, Bin/binary>>) -> tagged(private_message, private_message(Bin));
+read_message(<<1:16, 3:16, Bin/binary>>) -> tagged(welcome, welcome(Bin));
+read_message(<<1:16, 4:16, Bin/binary>>) -> tagged(group_info, read_group_info(Bin));
+read_message(<<1:16, 5:16, Bin/binary>>) -> tagged(key_package, read_key_package(Bin));
+read_message(_) -> {error, malformed}.
 
 public_message(Bin0) ->
     maybe
@@ -80,8 +116,8 @@ sender(<<4, Rest/binary>>) -> {ok, new_member_commit, Rest};
 sender(_) -> {error, malformed}.
 
 content(<<1, Bin/binary>>) -> tagged(application, vec(Bin));
-content(<<2, Bin/binary>>) -> tagged(proposal, proposal(Bin));
-content(<<3, Bin/binary>>) -> tagged(commit, commit(Bin));
+content(<<2, Bin/binary>>) -> tagged(proposal, read_proposal(Bin));
+content(<<3, Bin/binary>>) -> tagged(commit, read_commit(Bin));
 content(_) -> {error, malformed}.
 
 auth(Body, Bin0) ->
@@ -151,10 +187,9 @@ hpke_ciphertext(Bin0) ->
         _ -> {error, malformed}
     end.
 
--spec group_info(binary()) -> result(fuin_wire:group_info()).
-group_info(Bin0) ->
+read_group_info(Bin0) ->
     maybe
-        {ok, Context, Bin1} ?= group_context(Bin0),
+        {ok, Context, Bin1} ?= read_group_context(Bin0),
         {ok, Extensions, Bin2} ?= extensions(Bin1),
         {ok, Tag, <<Signer:32, Bin3/binary>>} ?= vec(Bin2),
         {ok, Signature, Rest} ?= vec(Bin3),
@@ -171,8 +206,7 @@ group_info(Bin0) ->
         _ -> {error, malformed}
     end.
 
--spec group_context(binary()) -> result(fuin_wire:group_context()).
-group_context(<<Version:16, Suite:16, Bin0/binary>>) ->
+read_group_context(<<1:16, Suite:16, Bin0/binary>>) ->
     maybe
         {ok, GroupId, <<Epoch:64, Bin1/binary>>} ?= vec(Bin0),
         {ok, TreeHash, Bin2} ?= vec(Bin1),
@@ -180,7 +214,7 @@ group_context(<<Version:16, Suite:16, Bin0/binary>>) ->
         {ok, Extensions, Rest} ?= extensions(Bin3),
         {ok,
             #{
-                version => Version,
+                version => 1,
                 cipher_suite => Suite,
                 group_id => GroupId,
                 epoch => Epoch,
@@ -192,7 +226,7 @@ group_context(<<Version:16, Suite:16, Bin0/binary>>) ->
     else
         _ -> {error, malformed}
     end;
-group_context(_) ->
+read_group_context(_) ->
     {error, malformed}.
 
 extensions(Bin) -> many(fun extension/1, Bin).
@@ -207,11 +241,10 @@ extension(<<Type:16, Bin/binary>>) ->
 extension(_) ->
     {error, malformed}.
 
--spec key_package(binary()) -> result(fuin_wire:key_package()).
-key_package(<<Version:16, Suite:16, Bin0/binary>>) ->
+read_key_package(<<Version:16, Suite:16, Bin0/binary>>) ->
     maybe
         {ok, InitKey, Bin1} ?= vec(Bin0),
-        {ok, Leaf, Bin2} ?= leaf_node(Bin1),
+        {ok, Leaf, Bin2} ?= read_leaf_node(Bin1),
         {ok, Extensions, Bin3} ?= extensions(Bin2),
         {ok, Signature, Rest} ?= vec(Bin3),
         {ok,
@@ -227,11 +260,10 @@ key_package(<<Version:16, Suite:16, Bin0/binary>>) ->
     else
         _ -> {error, malformed}
     end;
-key_package(_) ->
+read_key_package(_) ->
     {error, malformed}.
 
--spec leaf_node(binary()) -> result(fuin_wire:leaf_node()).
-leaf_node(Bin0) ->
+read_leaf_node(Bin0) ->
     maybe
         {ok, EncryptionKey, Bin1} ?= vec(Bin0),
         {ok, SignatureKey, Bin2} ?= vec(Bin1),
@@ -288,15 +320,14 @@ source(<<3, Bin/binary>>) ->
 source(_) ->
     {error, malformed}.
 
--spec proposal(binary()) -> result(fuin_wire:proposal()).
-proposal(<<1:16, Bin/binary>>) -> tagged(add, key_package(Bin));
-proposal(<<2:16, Bin/binary>>) -> tagged(update, leaf_node(Bin));
-proposal(<<3:16, Leaf:32, Rest/binary>>) -> {ok, {remove, Leaf}, Rest};
-proposal(<<4:16, Bin/binary>>) -> tagged(psk, psk_id(Bin));
-proposal(<<5:16, Bin/binary>>) -> tagged(reinit, reinit(Bin));
-proposal(<<6:16, Bin/binary>>) -> tagged(external_init, vec(Bin));
-proposal(<<7:16, Bin/binary>>) -> tagged(group_context_extensions, extensions(Bin));
-proposal(_) -> {error, malformed}.
+read_proposal(<<1:16, Bin/binary>>) -> tagged(add, read_key_package(Bin));
+read_proposal(<<2:16, Bin/binary>>) -> tagged(update, read_leaf_node(Bin));
+read_proposal(<<3:16, Leaf:32, Rest/binary>>) -> {ok, {remove, Leaf}, Rest};
+read_proposal(<<4:16, Bin/binary>>) -> tagged(psk, read_psk_id(Bin));
+read_proposal(<<5:16, Bin/binary>>) -> tagged(reinit, reinit(Bin));
+read_proposal(<<6:16, Bin/binary>>) -> tagged(external_init, vec(Bin));
+read_proposal(<<7:16, Bin/binary>>) -> tagged(group_context_extensions, extensions(Bin));
+read_proposal(_) -> {error, malformed}.
 
 reinit(Bin0) ->
     maybe
@@ -314,8 +345,7 @@ reinit(Bin0) ->
         _ -> {error, malformed}
     end.
 
--spec psk_id(binary()) -> result(fuin_wire:psk_id()).
-psk_id(<<1, Bin0/binary>>) ->
+read_psk_id(<<1, Bin0/binary>>) ->
     maybe
         {ok, Id, Bin1} ?= vec(Bin0),
         {ok, Nonce, Rest} ?= vec(Bin1),
@@ -323,7 +353,7 @@ psk_id(<<1, Bin0/binary>>) ->
     else
         _ -> {error, malformed}
     end;
-psk_id(<<2, Byte, Bin0/binary>>) ->
+read_psk_id(<<2, Byte, Bin0/binary>>) ->
     maybe
         {ok, Usage} ?= usage(Byte),
         {ok, GroupId, <<Epoch:64, Bin1/binary>>} ?= vec(Bin0),
@@ -332,7 +362,7 @@ psk_id(<<2, Byte, Bin0/binary>>) ->
     else
         _ -> {error, malformed}
     end;
-psk_id(_) ->
+read_psk_id(_) ->
     {error, malformed}.
 
 usage(1) -> {ok, application};
@@ -340,8 +370,7 @@ usage(2) -> {ok, reinit};
 usage(3) -> {ok, branch};
 usage(_) -> {error, malformed}.
 
--spec commit(binary()) -> result(fuin_wire:commit()).
-commit(Bin0) ->
+read_commit(Bin0) ->
     maybe
         {ok, Proposals, Bin1} ?= many(fun proposal_or_ref/1, Bin0),
         {ok, Path, Rest} ?= optional(fun update_path/1, Bin1),
@@ -350,13 +379,13 @@ commit(Bin0) ->
         _ -> {error, malformed}
     end.
 
-proposal_or_ref(<<1, Bin/binary>>) -> tagged(proposal, proposal(Bin));
+proposal_or_ref(<<1, Bin/binary>>) -> tagged(proposal, read_proposal(Bin));
 proposal_or_ref(<<2, Bin/binary>>) -> tagged(reference, vec(Bin));
 proposal_or_ref(_) -> {error, malformed}.
 
 update_path(Bin0) ->
     maybe
-        {ok, Leaf, Bin1} ?= leaf_node(Bin0),
+        {ok, Leaf, Bin1} ?= read_leaf_node(Bin0),
         {ok, Nodes, Rest} ?= many(fun path_node/1, Bin1),
         {ok, #{leaf_node => Leaf, nodes => Nodes}, Rest}
     else
@@ -372,24 +401,21 @@ path_node(Bin0) ->
         _ -> {error, malformed}
     end.
 
--doc "The result is a secret. See ADR 0002.".
--spec group_secrets(binary()) -> result(fuin_wire:group_secrets()).
-group_secrets(Bin0) ->
+read_group_secrets(Bin0) ->
     maybe
         {ok, Joiner, Bin1} ?= vec(Bin0),
         {ok, Path, Bin2} ?= optional(fun vec/1, Bin1),
-        {ok, Psks, Rest} ?= many(fun psk_id/1, Bin2),
+        {ok, Psks, Rest} ?= many(fun read_psk_id/1, Bin2),
         {ok, #{joiner_secret => Joiner, path_secret => Path, psks => Psks}, Rest}
     else
         _ -> {error, malformed}
     end.
 
--spec ratchet_tree(binary()) -> result(fuin_wire:ratchet_tree()).
-ratchet_tree(Bin) -> many(fun optional_node/1, Bin).
+read_ratchet_tree(Bin) -> many(fun optional_node/1, Bin).
 
 optional_node(Bin) -> optional(fun tree_node/1, Bin).
 
-tree_node(<<1, Bin/binary>>) -> tagged(leaf, leaf_node(Bin));
+tree_node(<<1, Bin/binary>>) -> tagged(leaf, read_leaf_node(Bin));
 tree_node(<<2, Bin/binary>>) -> tagged(parent, parent_node(Bin));
 tree_node(_) -> {error, malformed}.
 
@@ -441,8 +467,8 @@ many(Item, Bin) ->
         _ -> {error, malformed}
     end.
 
-%% An item must use up input. Otherwise a list of items that take no bytes
-%% would never end.
+%% Every item today starts with a byte of its own. The guard is for an item
+%% added later that could take none, which would make this loop endless.
 items(_, <<>>, Items) ->
     {ok, lists:reverse(Items)};
 items(Item, Bin, Items) ->

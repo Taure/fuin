@@ -2,37 +2,18 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
+%% The decoder tests run every vector. A few here keep this module's own
+%% tests complete, which is what mutation testing looks at.
 vectors_test_() ->
-    {timeout, 60, fun() ->
-        [
-            begin
-                {ok, Term, <<>>} = fuin_wire_cases:decode(Kind, Bytes),
-                ?assertEqual({Field, Bytes}, {Field, fuin_wire_cases:encode(Kind, Term)})
-            end
-         || {Field, Kind, Bytes} <- fuin_wire_cases:all()
-        ]
-    end}.
-
-group_context_test_() ->
     [
-        ?_test(group_context(V, Numbered))
-     || V <- fuin_vectors:load("key-schedule"),
-        Numbered <- lists:enumerate(0, fuin_vectors:list(V, ~"epochs"))
+        ?_test(
+            begin
+                {ok, Term} = fuin_wire_cases:decode(Kind, Bytes),
+                ?assertEqual(Bytes, fuin_wire_cases:encode(Kind, Term))
+            end
+        )
+     || {_, Kind, Bytes} <- fuin_wire_cases:some(8)
     ].
-
-group_context(V, {Epoch, E}) ->
-    ?assertEqual(
-        fuin_vectors:hex(E, ~"group_context"),
-        fuin_encode:group_context(#{
-            version => 1,
-            cipher_suite => fuin_vectors:int(V, ~"cipher_suite"),
-            group_id => fuin_vectors:hex(V, ~"group_id"),
-            epoch => Epoch,
-            tree_hash => fuin_vectors:hex(E, ~"tree_hash"),
-            confirmed_transcript_hash => fuin_vectors:hex(E, ~"confirmed_transcript_hash"),
-            extensions => []
-        })
-    ).
 
 psk_id_vector_test_() ->
     [

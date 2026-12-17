@@ -5,11 +5,19 @@ The terms that the wire structs of RFC 9420 are read into.
 `fuin_decode` reads them from bytes and `fuin_encode` writes them back. This
 module holds only the types.
 
-A struct is a map with the field names of the RFC. A `select` is a tagged
-tuple, or a bare atom where the case carries nothing. An `optional` that is
-absent is `undefined`. An enum the RFC leaves open to new values (protocol
-version, cipher suite, extension type and the lists in the capabilities) stays
-a number.
+The rules:
+
+- A struct is a map with the field names of the RFC.
+- A struct of one field is that field: a certificate and a path secret are
+  binaries. A fixed pair or triple is a tuple: an extension, an HPKE
+  ciphertext, the lifetime inside a leaf source.
+- A `select` is a tagged tuple, or a bare atom where the case carries nothing.
+- A number that picks a `select` case is an atom, and one this library does
+  not know is malformed, since the length of what follows is unknown:
+  proposal type, credential type, wire format, sender type.
+- A number that is only carried stays a number: cipher suite, extension type,
+  the version of a key package, the lists in the capabilities.
+- An `optional` that is absent is `undefined`.
 """.
 
 -export_type([

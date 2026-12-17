@@ -126,7 +126,7 @@ group_info(#{
 
 -spec group_context(fuin_wire:group_context()) -> binary().
 group_context(#{
-    version := Version,
+    version := 1,
     cipher_suite := Suite,
     group_id := GroupId,
     epoch := Epoch,
@@ -135,7 +135,7 @@ group_context(#{
     extensions := Extensions
 }) ->
     <<
-        (number(16, Version))/binary,
+        1:16,
         (number(16, Suite))/binary,
         (vec(GroupId))/binary,
         (number(64, Epoch))/binary,
@@ -287,16 +287,14 @@ path_secret(Secret) -> <<1, (vec(Secret))/binary>>.
 ratchet_tree(Nodes) ->
     many([tree_node(N) || N <- Nodes]).
 
-tree_node(undefined) ->
-    <<0>>;
-tree_node({leaf, Leaf}) ->
-    <<1, 1, (leaf_node(Leaf))/binary>>;
-tree_node(
-    {parent, #{
-        encryption_key := EncryptionKey, parent_hash := ParentHash, unmerged_leaves := Unmerged
-    }}
-) ->
-    <<1, 2, (vec(EncryptionKey))/binary, (vec(ParentHash))/binary, (numbers(32, Unmerged))/binary>>.
+tree_node(undefined) -> <<0>>;
+tree_node({leaf, Leaf}) -> <<1, 1, (leaf_node(Leaf))/binary>>;
+tree_node({parent, Parent}) -> <<1, 2, (parent_node(Parent))/binary>>.
+
+parent_node(#{
+    encryption_key := EncryptionKey, parent_hash := ParentHash, unmerged_leaves := Unmerged
+}) ->
+    <<(vec(EncryptionKey))/binary, (vec(ParentHash))/binary, (numbers(32, Unmerged))/binary>>.
 
 vec(Bytes) -> fuin_codec:encode_vec(Bytes).
 

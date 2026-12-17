@@ -48,7 +48,7 @@ cases(Vectors) ->
      || V <- Vectors, {Field, Kind, Prefix} <- ?FIELDS
     ].
 
--spec decode(kind(), binary()) -> fuin_decode:result(term()).
+-spec decode(kind(), binary()) -> fuin_decode:whole(term()).
 decode(message, Bin) -> fuin_decode:message(Bin);
 decode(ratchet_tree, Bin) -> fuin_decode:ratchet_tree(Bin);
 decode(group_secrets, Bin) -> fuin_decode:group_secrets(Bin);

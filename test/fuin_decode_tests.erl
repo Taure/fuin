@@ -6,7 +6,7 @@ vectors_test_() ->
     {timeout, 60, fun() ->
         [
             begin
-                {ok, Term, <<>>} = fuin_wire_cases:decode(Kind, Bytes),
+                {ok, Term} = fuin_wire_cases:decode(Kind, Bytes),
                 ?assertEqual({Field, Bytes}, {Field, fuin_wire_cases:encode(Kind, Term)})
             end
          || {Field, Kind, Bytes} <- fuin_wire_cases:all()
@@ -37,19 +37,22 @@ shape_test_() ->
 shape(Field) ->
     [{Kind, Bytes} | _] = [{K, B} || {F, K, B} <- fuin_wire_cases:some(1), F =:= Field],
     case fuin_wire_cases:decode(Kind, Bytes) of
-        {ok, {public_message, #{content := #{content := {Type, _}}}}, <<>>} ->
+        {ok, {public_message, #{content := #{content := {Type, _}}}}} ->
             {public_message, Type};
-        {ok, {Tag, _}, <<>>} ->
+        {ok, {Tag, _}} ->
             Tag
     end.
 
-rest_test() ->
-    [{_, Kind, Bytes} | _] = fuin_wire_cases:some(1),
-    {ok, Term, <<>>} = fuin_wire_cases:decode(Kind, Bytes),
-    ?assertEqual({ok, Term, ~"rest"}, fuin_wire_cases:decode(Kind, <<Bytes/binary, "rest">>)).
+rest_test_() ->
+    [
+        ?_assertEqual(
+            {Field, {error, malformed}},
+            {Field, fuin_wire_cases:decode(Kind, <<Bytes/binary, 0>>)}
+        )
+     || {Field, Kind, Bytes} <- fuin_wire_cases:some(1)
+    ].
 
-%% These structs carry their own lengths, so no proper prefix of one is a
-%% whole struct.
+%% Cut short anywhere, a struct is malformed and nothing raises.
 truncated_test_() ->
     {timeout, 120, fun() ->
         [
@@ -79,11 +82,8 @@ damaged(Kind, Bytes, Position, Byte) ->
     <<Before:Position/binary, _, After/binary>> = Bytes,
     Damaged = <<Before/binary, Byte, After/binary>>,
     case fuin_wire_cases:decode(Kind, Damaged) of
-        {ok, Term, Rest} ->
-            Used = binary:part(Damaged, 0, byte_size(Damaged) - byte_size(Rest)),
-            ?assertEqual(Used, fuin_wire_cases:encode(Kind, Term));
-        {error, malformed} ->
-            ok
+        {ok, Term} -> ?assertEqual(Damaged, fuin_wire_cases:encode(Kind, Term));
+        {error, malformed} -> ok
     end.
 
 message_test_() ->
@@ -115,8 +115,6 @@ sender_test_() ->
         ]
     ].
 
-%% A public message with empty application data, a signature and, for a
-%% member, a membership tag.
 sender(Sender) ->
     Tag =
         case Sender of
@@ -125,7 +123,7 @@ sender(Sender) ->
         end,
     Bin = <<1:16, 1:16, 2, "id", 5:64, Sender/binary, 0, 1, 0, 3, "sig", Tag/binary>>,
     case fuin_decode:message(Bin) of
-        {ok, {public_message, #{content := #{sender := Result, epoch := 5}}}, <<>>} -> Result;
+        {ok, {public_message, #{content := #{sender := Result, epoch := 5}}}} -> Result;
         {error, malformed} -> malformed
     end.
 
@@ -139,8 +137,7 @@ content_test_() ->
                     content := #{content := {application, ~"hi"}},
                     auth := #{signature := ~"sig", confirmation_tag := undefined},
                     membership_tag := undefined
-                }},
-                <<>>},
+                }}},
             fuin_decode:message(<<Head/binary, 1, 2, "hi", 3, "sig">>)
         ),
         ?_assertMatch(
@@ -148,8 +145,7 @@ content_test_() ->
                 {public_message, #{
                     content := #{content := {proposal, {remove, 6}}},
                     auth := #{signature := ~"sig", confirmation_tag := undefined}
-                }},
-                <<>>},
+                }}},
             fuin_decode:message(<<Head/binary, 2, 3:16, 6:32, 3, "sig">>)
         ),
         ?_assertMatch(
@@ -157,8 +153,7 @@ content_test_() ->
                 {public_message, #{
                     content := #{content := {commit, #{proposals := [], path := undefined}}},
                     auth := #{signature := ~"sig", confirmation_tag := ~"tag"}
-                }},
-                <<>>},
+                }}},
             fuin_decode:message(<<Head/binary, 3, 0, Path/binary, 3, "sig", 3, "tag">>)
         ),
         ?_assertEqual({error, malformed}, fuin_decode:message(<<Head/binary, 0, 0, 3, "sig">>)),
@@ -177,8 +172,7 @@ private_message_test_() ->
                     authenticated_data => ~"a",
                     encrypted_sender_data => ~"s",
                     ciphertext => ~"c"
-                }},
-                <<>>},
+                }}},
             fuin_decode:message(<<1:16, 2:16, 2, "id", 5:64, Byte, Tail/binary>>)
         )
      || {Byte, Type} <- [{1, application}, {2, proposal}, {3, commit}]
@@ -195,11 +189,12 @@ proposal_test_() ->
     [
         ?_assertEqual(Result, fuin_decode:proposal(Bin))
      || {Bin, Result} <- [
-            {<<3:16, 9:32, "rest">>, {ok, {remove, 9}, ~"rest"}},
+            {<<3:16, 9:32>>, {ok, {remove, 9}}},
+            {<<3:16, 9:32, "rest">>, {error, malformed}},
             {<<3:16, 9:24>>, {error, malformed}},
-            {<<6:16, 3, "kem">>, {ok, {external_init, ~"kem"}, <<>>}},
-            {<<7:16, 0>>, {ok, {group_context_extensions, []}, <<>>}},
-            {<<7:16, 5, 9:16, 2, "ab">>, {ok, {group_context_extensions, [{9, ~"ab"}]}, <<>>}},
+            {<<6:16, 3, "kem">>, {ok, {external_init, ~"kem"}}},
+            {<<7:16, 0>>, {ok, {group_context_extensions, []}}},
+            {<<7:16, 5, 9:16, 2, "ab">>, {ok, {group_context_extensions, [{9, ~"ab"}]}}},
             {<<7:16, 4, 9:16, 2, "ab">>, {error, malformed}},
             {<<7:16, 1, 9>>, {error, malformed}},
             {
@@ -207,8 +202,7 @@ proposal_test_() ->
                 {ok,
                     {reinit, #{
                         group_id => ~"id", version => 1, cipher_suite => 3, extensions => []
-                    }},
-                    <<>>}
+                    }}}
             },
             {<<5:16, 2, "id", 1:16, 3>>, {error, malformed}},
             {<<0:16, 0>>, {error, malformed}},
@@ -223,10 +217,10 @@ psk_id_test_() ->
     [
         ?_assertEqual(Result, fuin_decode:psk_id(Bin))
      || {Bin, Result} <- [
-            {<<1, 2, "id", 1, "n">>, {ok, {external, ~"id", ~"n"}, <<>>}},
-            {<<2, 1, 1, "g", 7:64, 1, "n">>, {ok, {resumption, application, ~"g", 7, ~"n"}, <<>>}},
-            {<<2, 2, 1, "g", 7:64, 1, "n">>, {ok, {resumption, reinit, ~"g", 7, ~"n"}, <<>>}},
-            {<<2, 3, 1, "g", 7:64, 1, "n">>, {ok, {resumption, branch, ~"g", 7, ~"n"}, <<>>}},
+            {<<1, 2, "id", 1, "n">>, {ok, {external, ~"id", ~"n"}}},
+            {<<2, 1, 1, "g", 7:64, 1, "n">>, {ok, {resumption, application, ~"g", 7, ~"n"}}},
+            {<<2, 2, 1, "g", 7:64, 1, "n">>, {ok, {resumption, reinit, ~"g", 7, ~"n"}}},
+            {<<2, 3, 1, "g", 7:64, 1, "n">>, {ok, {resumption, branch, ~"g", 7, ~"n"}}},
             {<<2, 0, 1, "g", 7:64, 1, "n">>, {error, malformed}},
             {<<2, 4, 1, "g", 7:64, 1, "n">>, {error, malformed}},
             {<<2, 1, 1, "g", 7:56, 0>>, {error, malformed}},
@@ -239,19 +233,29 @@ psk_id_test_() ->
 group_context_test_() ->
     [
         ?_assertEqual(
-            {ok,
-                #{
-                    version => 1,
-                    cipher_suite => 2,
-                    group_id => ~"id",
-                    epoch => 3,
-                    tree_hash => ~"tree",
-                    confirmed_transcript_hash => ~"hash",
-                    extensions => [{4, ~"x"}]
-                },
-                ~"rest"},
+            {ok, #{
+                version => 1,
+                cipher_suite => 2,
+                group_id => ~"id",
+                epoch => 3,
+                tree_hash => ~"tree",
+                confirmed_transcript_hash => ~"hash",
+                extensions => [{4, ~"x"}]
+            }},
+            fuin_decode:group_context(
+                <<1:16, 2:16, 2, "id", 3:64, 4, "tree", 4, "hash", 4, 4:16, 1, "x">>
+            )
+        ),
+        ?_assertEqual(
+            {error, malformed},
             fuin_decode:group_context(
                 <<1:16, 2:16, 2, "id", 3:64, 4, "tree", 4, "hash", 4, 4:16, 1, "x", "rest">>
+            )
+        ),
+        ?_assertEqual(
+            {error, malformed},
+            fuin_decode:group_context(
+                <<2:16, 2:16, 2, "id", 3:64, 4, "tree", 4, "hash", 4, 4:16, 1, "x">>
             )
         ),
         ?_assertEqual({error, malformed}, fuin_decode:group_context(<<1:16, 2>>)),
@@ -261,15 +265,13 @@ group_context_test_() ->
 group_info_test() ->
     Context = <<1:16, 2:16, 0, 3:64, 0, 0, 0>>,
     ?assertMatch(
-        {ok,
-            #{
-                group_context := #{epoch := 3},
-                extensions := [{4, ~"x"}],
-                confirmation_tag := ~"tag",
-                signer := 8,
-                signature := ~"sig"
-            },
-            <<>>},
+        {ok, #{
+            group_context := #{epoch := 3},
+            extensions := [{4, ~"x"}],
+            confirmation_tag := ~"tag",
+            signer := 8,
+            signature := ~"sig"
+        }},
         fuin_decode:group_info(<<Context/binary, 4, 4:16, 1, "x", 3, "tag", 8:32, 3, "sig">>)
     ),
     ?assertEqual(
@@ -288,31 +290,29 @@ leaf_node_test_() ->
     end,
     [
         ?_assertEqual(
-            {ok,
-                #{
-                    encryption_key => ~"enc",
-                    signature_key => ~"sig",
-                    credential => {basic, ~"me"},
-                    capabilities => #{
-                        versions => [1],
-                        cipher_suites => [1, 2],
-                        extensions => [],
-                        proposals => [],
-                        credentials => [1]
-                    },
-                    source => {key_package, 10, 20},
+            {ok, #{
+                encryption_key => ~"enc",
+                signature_key => ~"sig",
+                credential => {basic, ~"me"},
+                capabilities => #{
+                    versions => [1],
+                    cipher_suites => [1, 2],
                     extensions => [],
-                    signature => ~"ok"
+                    proposals => [],
+                    credentials => [1]
                 },
-                <<>>},
+                source => {key_package, 10, 20},
+                extensions => [],
+                signature => ~"ok"
+            }},
             Leaf(<<1:16, 2, "me">>, <<1, 10:64, 20:64>>)
         ),
         ?_assertMatch(
-            {ok, #{credential := {x509, [~"a", ~"bc"]}, source := update}, <<>>},
+            {ok, #{credential := {x509, [~"a", ~"bc"]}, source := update}},
             Leaf(<<2:16, 5, 1, "a", 2, "bc">>, <<2>>)
         ),
         ?_assertMatch(
-            {ok, #{credential := {x509, []}, source := {commit, ~"hash"}}, <<>>},
+            {ok, #{credential := {x509, []}, source := {commit, ~"hash"}}},
             Leaf(<<2:16, 0>>, <<3, 4, "hash">>)
         ),
         ?_assertEqual({error, malformed}, Leaf(<<0:16, 2, "me">>, <<2>>)),
@@ -329,7 +329,7 @@ odd_list_test_() ->
     end,
     [
         ?_assertMatch(
-            {ok, #{capabilities := #{versions := [1, 2]}}, <<>>},
+            {ok, #{capabilities := #{versions := [1, 2]}}},
             Leaf(<<4, 1:16, 2:16, 0, 0, 0, 0>>)
         ),
         ?_assertEqual({error, malformed}, Leaf(<<3, 1:16, 2, 0, 0, 0, 0>>)),
@@ -341,27 +341,23 @@ commit_test_() ->
     Leaf = <<0, 0, 1:16, 0, 0, 0, 0, 0, 0, 2, 0, 0>>,
     [
         ?_assertEqual(
-            {ok,
-                #{
-                    proposals => [{proposal, {remove, 1}}, {reference, ~"ref"}],
-                    path => undefined
-                },
-                <<>>},
+            {ok, #{
+                proposals => [{proposal, {remove, 1}}, {reference, ~"ref"}],
+                path => undefined
+            }},
             fuin_decode:commit(<<12, 1, 3:16, 1:32, 2, 3, "ref", 0>>)
         ),
         ?_assertMatch(
-            {ok,
-                #{
-                    proposals := [],
-                    path := #{
-                        leaf_node := #{source := update},
-                        nodes := [
-                            #{encryption_key := ~"k", encrypted_path_secret := [{~"e", ~"c"}]},
-                            #{encryption_key := ~"l", encrypted_path_secret := []}
-                        ]
-                    }
-                },
-                <<>>},
+            {ok, #{
+                proposals := [],
+                path := #{
+                    leaf_node := #{source := update},
+                    nodes := [
+                        #{encryption_key := ~"k", encrypted_path_secret := [{~"e", ~"c"}]},
+                        #{encryption_key := ~"l", encrypted_path_secret := []}
+                    ]
+                }
+            }},
             fuin_decode:commit(<<0, 1, Leaf/binary, 10, 1, "k", 4, 1, "e", 1, "c", 1, "l", 0>>)
         ),
         ?_assertEqual({error, malformed}, fuin_decode:commit(<<0, 2>>)),
@@ -374,17 +370,15 @@ commit_test_() ->
 group_secrets_test_() ->
     [
         ?_assertEqual(
-            {ok, #{joiner_secret => ~"join", path_secret => undefined, psks => []}, <<>>},
+            {ok, #{joiner_secret => ~"join", path_secret => undefined, psks => []}},
             fuin_decode:group_secrets(<<4, "join", 0, 0>>)
         ),
         ?_assertEqual(
-            {ok,
-                #{
-                    joiner_secret => ~"join",
-                    path_secret => ~"path",
-                    psks => [{external, ~"id", ~"n"}]
-                },
-                <<>>},
+            {ok, #{
+                joiner_secret => ~"join",
+                path_secret => ~"path",
+                psks => [{external, ~"id", ~"n"}]
+            }},
             fuin_decode:group_secrets(<<4, "join", 1, 4, "path", 6, 1, 2, "id", 1, "n">>)
         ),
         ?_assertEqual({error, malformed}, fuin_decode:group_secrets(<<4, "join", 2, 0>>)),
@@ -398,19 +392,17 @@ ratchet_tree_test_() ->
     Nodes = <<1, 1, Leaf/binary, 0, 1, 2, Parent/binary>>,
     [
         ?_assertMatch(
-            {ok,
-                [
-                    {leaf, #{source := update}},
-                    undefined,
-                    {parent, #{
-                        encryption_key := ~"k", parent_hash := ~"h", unmerged_leaves := [1, 3]
-                    }}
-                ],
-                <<>>},
+            {ok, [
+                {leaf, #{source := update}},
+                undefined,
+                {parent, #{
+                    encryption_key := ~"k", parent_hash := ~"h", unmerged_leaves := [1, 3]
+                }}
+            ]},
             fuin_decode:ratchet_tree(<<(byte_size(Nodes)), Nodes/binary>>)
         ),
-        ?_assertEqual({ok, [], <<>>}, fuin_decode:ratchet_tree(<<0>>)),
-        ?_assertEqual({ok, [undefined, undefined], <<>>}, fuin_decode:ratchet_tree(<<2, 0, 0>>)),
+        ?_assertEqual({ok, []}, fuin_decode:ratchet_tree(<<0>>)),
+        ?_assertEqual({ok, [undefined, undefined]}, fuin_decode:ratchet_tree(<<2, 0, 0>>)),
         ?_assertEqual({error, malformed}, fuin_decode:ratchet_tree(<<1, 2>>)),
         ?_assertEqual({error, malformed}, fuin_decode:ratchet_tree(<<2, 1, 0>>)),
         ?_assertEqual({error, malformed}, fuin_decode:ratchet_tree(<<2, 1, 3>>)),
@@ -430,8 +422,7 @@ welcome_test_() ->
                         #{new_member => ~"ref", encrypted_group_secrets => {~"kem", ~"ct"}}
                     ],
                     encrypted_group_info => ~"info"
-                }},
-                <<>>},
+                }}},
             fuin_decode:message(
                 <<1:16, 3:16, 3:16, 11, 3, "ref", 3, "kem", 2, "ct", 4, "info">>
             )
@@ -443,16 +434,14 @@ key_package_test_() ->
     Leaf = <<0, 0, 1:16, 0, 0, 0, 0, 0, 0, 2, 0, 0>>,
     [
         ?_assertMatch(
-            {ok,
-                #{
-                    version := 1,
-                    cipher_suite := 7,
-                    init_key := ~"init",
-                    leaf_node := #{source := update},
-                    extensions := [{2, <<>>}],
-                    signature := ~"sig"
-                },
-                <<>>},
+            {ok, #{
+                version := 1,
+                cipher_suite := 7,
+                init_key := ~"init",
+                leaf_node := #{source := update},
+                extensions := [{2, <<>>}],
+                signature := ~"sig"
+            }},
             fuin_decode:key_package(<<1:16, 7:16, 4, "init", Leaf/binary, 3, 2:16, 0, 3, "sig">>)
         ),
         ?_assertEqual({error, malformed}, fuin_decode:key_package(<<1:16, 7>>))
