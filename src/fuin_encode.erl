@@ -1,0 +1,305 @@
+-module(fuin_encode).
+-moduledoc """
+Writes the terms of `fuin_wire` as the wire structs of RFC 9420.
+
+A term has one encoding, and it is the one `fuin_decode` reads back. A number
+that does not fit its field fails. It is never cut to size.
+
+A tag is written exactly when its struct calls for it: the confirmation tag
+with a commit, the membership tag with a member sender. A term that has one
+without the other fails.
+""".
+
+-export([
+    message/1,
+    key_package/1,
+    leaf_node/1,
+    proposal/1,
+    psk_id/1,
+    commit/1,
+    group_context/1,
+    group_info/1,
+    group_secrets/1,
+    ratchet_tree/1
+]).
+
+-spec message(fuin_wire:message()) -> binary().
+message({public_message, Message}) -> <<1:16, 1:16, (public_message(Message))/binary>>;
+message({private_message, Message}) -> <<1:16, 2:16, (private_message(Message))/binary>>;
+message({welcome, Welcome}) -> <<1:16, 3:16, (welcome(Welcome))/binary>>;
+message({group_info, GroupInfo}) -> <<1:16, 4:16, (group_info(GroupInfo))/binary>>;
+message({key_package, KeyPackage}) -> <<1:16, 5:16, (key_package(KeyPackage))/binary>>.
+
+public_message(#{content := Content, auth := Auth, membership_tag := Tag}) ->
+    #{sender := Sender, content := Body} = Content,
+    <<
+        (framed_content(Content))/binary,
+        (auth(Body, Auth))/binary,
+        (membership(Sender, Tag))/binary
+    >>.
+
+membership({member, _}, Tag) when is_binary(Tag) -> vec(Tag);
+membership({external, _}, undefined) -> <<>>;
+membership(new_member_proposal, undefined) -> <<>>;
+membership(new_member_commit, undefined) -> <<>>.
+
+framed_content(#{
+    group_id := GroupId,
+    epoch := Epoch,
+    sender := Sender,
+    authenticated_data := Data,
+    content := Content
+}) ->
+    <<
+        (vec(GroupId))/binary,
+        (number(64, Epoch))/binary,
+        (sender(Sender))/binary,
+        (vec(Data))/binary,
+        (content(Content))/binary
+    >>.
+
+sender({member, Leaf}) -> <<1, (number(32, Leaf))/binary>>;
+sender({external, Index}) -> <<2, (number(32, Index))/binary>>;
+sender(new_member_proposal) -> <<3>>;
+sender(new_member_commit) -> <<4>>.
+
+content({application, Data}) -> <<1, (vec(Data))/binary>>;
+content({proposal, Proposal}) -> <<2, (proposal(Proposal))/binary>>;
+content({commit, Commit}) -> <<3, (commit(Commit))/binary>>.
+
+auth(Body, #{signature := Signature, confirmation_tag := Tag}) ->
+    <<(vec(Signature))/binary, (confirmation(Body, Tag))/binary>>.
+
+confirmation({commit, _}, Tag) when is_binary(Tag) -> vec(Tag);
+confirmation({application, _}, undefined) -> <<>>;
+confirmation({proposal, _}, undefined) -> <<>>.
+
+private_message(#{
+    group_id := GroupId,
+    epoch := Epoch,
+    content_type := Type,
+    authenticated_data := Data,
+    encrypted_sender_data := SenderData,
+    ciphertext := Ciphertext
+}) ->
+    <<
+        (vec(GroupId))/binary,
+        (number(64, Epoch))/binary,
+        (content_type(Type)),
+        (vec(Data))/binary,
+        (vec(SenderData))/binary,
+        (vec(Ciphertext))/binary
+    >>.
+
+content_type(application) -> 1;
+content_type(proposal) -> 2;
+content_type(commit) -> 3.
+
+welcome(#{cipher_suite := Suite, secrets := Secrets, encrypted_group_info := GroupInfo}) ->
+    <<
+        (number(16, Suite))/binary,
+        (many([encrypted_secrets(S) || S <- Secrets]))/binary,
+        (vec(GroupInfo))/binary
+    >>.
+
+encrypted_secrets(#{new_member := NewMember, encrypted_group_secrets := Ciphertext}) ->
+    <<(vec(NewMember))/binary, (hpke_ciphertext(Ciphertext))/binary>>.
+
+hpke_ciphertext({KemOutput, Ciphertext}) ->
+    <<(vec(KemOutput))/binary, (vec(Ciphertext))/binary>>.
+
+-spec group_info(fuin_wire:group_info()) -> binary().
+group_info(#{
+    group_context := Context,
+    extensions := Extensions,
+    confirmation_tag := Tag,
+    signer := Signer,
+    signature := Signature
+}) ->
+    <<
+        (group_context(Context))/binary,
+        (extensions(Extensions))/binary,
+        (vec(Tag))/binary,
+        (number(32, Signer))/binary,
+        (vec(Signature))/binary
+    >>.
+
+-spec group_context(fuin_wire:group_context()) -> binary().
+group_context(#{
+    version := 1,
+    cipher_suite := Suite,
+    group_id := GroupId,
+    epoch := Epoch,
+    tree_hash := TreeHash,
+    confirmed_transcript_hash := Transcript,
+    extensions := Extensions
+}) ->
+    <<
+        1:16,
+        (number(16, Suite))/binary,
+        (vec(GroupId))/binary,
+        (number(64, Epoch))/binary,
+        (vec(TreeHash))/binary,
+        (vec(Transcript))/binary,
+        (extensions(Extensions))/binary
+    >>.
+
+extensions(Extensions) ->
+    many([<<(number(16, Type))/binary, (vec(Data))/binary>> || {Type, Data} <:- Extensions]).
+
+-spec key_package(fuin_wire:key_package()) -> binary().
+key_package(#{
+    version := Version,
+    cipher_suite := Suite,
+    init_key := InitKey,
+    leaf_node := Leaf,
+    extensions := Extensions,
+    signature := Signature
+}) ->
+    <<
+        (number(16, Version))/binary,
+        (number(16, Suite))/binary,
+        (vec(InitKey))/binary,
+        (leaf_node(Leaf))/binary,
+        (extensions(Extensions))/binary,
+        (vec(Signature))/binary
+    >>.
+
+-spec leaf_node(fuin_wire:leaf_node()) -> binary().
+leaf_node(#{
+    encryption_key := EncryptionKey,
+    signature_key := SignatureKey,
+    credential := Credential,
+    capabilities := Capabilities,
+    source := Source,
+    extensions := Extensions,
+    signature := Signature
+}) ->
+    <<
+        (vec(EncryptionKey))/binary,
+        (vec(SignatureKey))/binary,
+        (credential(Credential))/binary,
+        (capabilities(Capabilities))/binary,
+        (source(Source))/binary,
+        (extensions(Extensions))/binary,
+        (vec(Signature))/binary
+    >>.
+
+credential({basic, Identity}) ->
+    <<1:16, (vec(Identity))/binary>>;
+credential({x509, Certificates}) ->
+    <<2:16, (many([vec(C) || C <- Certificates]))/binary>>.
+
+capabilities(#{
+    versions := Versions,
+    cipher_suites := Suites,
+    extensions := Extensions,
+    proposals := Proposals,
+    credentials := Credentials
+}) ->
+    <<
+        (numbers(16, Versions))/binary,
+        (numbers(16, Suites))/binary,
+        (numbers(16, Extensions))/binary,
+        (numbers(16, Proposals))/binary,
+        (numbers(16, Credentials))/binary
+    >>.
+
+source({key_package, NotBefore, NotAfter}) ->
+    <<1, (number(64, NotBefore))/binary, (number(64, NotAfter))/binary>>;
+source(update) ->
+    <<2>>;
+source({commit, ParentHash}) ->
+    <<3, (vec(ParentHash))/binary>>.
+
+-spec proposal(fuin_wire:proposal()) -> binary().
+proposal({add, KeyPackage}) ->
+    <<1:16, (key_package(KeyPackage))/binary>>;
+proposal({update, Leaf}) ->
+    <<2:16, (leaf_node(Leaf))/binary>>;
+proposal({remove, Leaf}) ->
+    <<3:16, (number(32, Leaf))/binary>>;
+proposal({psk, Id}) ->
+    <<4:16, (psk_id(Id))/binary>>;
+proposal(
+    {reinit, #{
+        group_id := GroupId, version := Version, cipher_suite := Suite, extensions := Extensions
+    }}
+) ->
+    <<
+        5:16,
+        (vec(GroupId))/binary,
+        (number(16, Version))/binary,
+        (number(16, Suite))/binary,
+        (extensions(Extensions))/binary
+    >>;
+proposal({external_init, KemOutput}) ->
+    <<6:16, (vec(KemOutput))/binary>>;
+proposal({group_context_extensions, Extensions}) ->
+    <<7:16, (extensions(Extensions))/binary>>.
+
+-spec psk_id(fuin_wire:psk_id()) -> binary().
+psk_id({external, Id, Nonce}) ->
+    <<1, (vec(Id))/binary, (vec(Nonce))/binary>>;
+psk_id({resumption, Usage, GroupId, Epoch, Nonce}) ->
+    <<2, (usage(Usage)), (vec(GroupId))/binary, (number(64, Epoch))/binary, (vec(Nonce))/binary>>.
+
+usage(application) -> 1;
+usage(reinit) -> 2;
+usage(branch) -> 3.
+
+-spec commit(fuin_wire:commit()) -> binary().
+commit(#{proposals := Proposals, path := Path}) ->
+    <<(many([proposal_or_ref(P) || P <- Proposals]))/binary, (update_path(Path))/binary>>.
+
+proposal_or_ref({proposal, Proposal}) -> <<1, (proposal(Proposal))/binary>>;
+proposal_or_ref({reference, Reference}) -> <<2, (vec(Reference))/binary>>.
+
+update_path(undefined) ->
+    <<0>>;
+update_path(#{leaf_node := Leaf, nodes := Nodes}) ->
+    <<1, (leaf_node(Leaf))/binary, (many([path_node(N) || N <- Nodes]))/binary>>.
+
+path_node(#{encryption_key := EncryptionKey, encrypted_path_secret := Secrets}) ->
+    <<(vec(EncryptionKey))/binary, (many([hpke_ciphertext(S) || S <- Secrets]))/binary>>.
+
+-doc """
+Takes a secret, so it fails with `badarg` and nothing else for a term of the
+wrong shape.
+""".
+-spec group_secrets(fuin_wire:group_secrets()) -> binary().
+group_secrets(Secrets) ->
+    try
+        #{joiner_secret := Joiner, path_secret := Path, psks := Psks} = Secrets,
+        <<
+            (vec(Joiner))/binary,
+            (path_secret(Path))/binary,
+            (many([psk_id(P) || P <- Psks]))/binary
+        >>
+    catch
+        error:_ -> error(badarg)
+    end.
+
+path_secret(undefined) -> <<0>>;
+path_secret(Secret) -> <<1, (vec(Secret))/binary>>.
+
+-spec ratchet_tree(fuin_wire:ratchet_tree()) -> binary().
+ratchet_tree(Nodes) ->
+    many([tree_node(N) || N <- Nodes]).
+
+tree_node(undefined) -> <<0>>;
+tree_node({leaf, Leaf}) -> <<1, 1, (leaf_node(Leaf))/binary>>;
+tree_node({parent, Parent}) -> <<1, 2, (parent_node(Parent))/binary>>.
+
+parent_node(#{
+    encryption_key := EncryptionKey, parent_hash := ParentHash, unmerged_leaves := Unmerged
+}) ->
+    <<(vec(EncryptionKey))/binary, (vec(ParentHash))/binary, (numbers(32, Unmerged))/binary>>.
+
+vec(Bytes) -> fuin_codec:encode_vec(Bytes).
+
+many(Encoded) -> vec(list_to_binary(Encoded)).
+
+numbers(Bits, Numbers) -> many([number(Bits, N) || N <- Numbers]).
+
+number(Bits, N) when is_integer(N), N >= 0, N < 1 bsl Bits -> <<N:Bits>>.

@@ -20,15 +20,15 @@ schedule(V) ->
 epochs(_, _, _, []) ->
     ok;
 epochs(#{id := Id} = Suite, GroupId, Init, [{Number, E} | Rest]) ->
-    Context = <<
-        1:16,
-        Id:16,
-        (fuin_codec:encode_vec(GroupId))/binary,
-        Number:64,
-        (fuin_codec:encode_vec(fuin_vectors:hex(E, ~"tree_hash")))/binary,
-        (fuin_codec:encode_vec(fuin_vectors:hex(E, ~"confirmed_transcript_hash")))/binary,
-        (fuin_codec:encode_vec(<<>>))/binary
-    >>,
+    Context = fuin_encode:group_context(#{
+        version => 1,
+        cipher_suite => Id,
+        group_id => GroupId,
+        epoch => Number,
+        tree_hash => fuin_vectors:hex(E, ~"tree_hash"),
+        confirmed_transcript_hash => fuin_vectors:hex(E, ~"confirmed_transcript_hash"),
+        extensions => []
+    }),
     ?assertEqual(fuin_vectors:hex(E, ~"group_context"), Context),
     Psk = fuin_vectors:hex(E, ~"psk_secret"),
     Joiner = fuin_key_schedule:joiner(
@@ -86,11 +86,7 @@ psk_test_() ->
 psk(V) ->
     Psks = [
         {
-            <<
-                1,
-                (fuin_codec:encode_vec(fuin_vectors:hex(P, ~"psk_id")))/binary,
-                (fuin_codec:encode_vec(fuin_vectors:hex(P, ~"psk_nonce")))/binary
-            >>,
+            {external, fuin_vectors:hex(P, ~"psk_id"), fuin_vectors:hex(P, ~"psk_nonce")},
             fuin_vectors:hex(P, ~"psk")
         }
      || P <- fuin_vectors:list(V, ~"psks")
@@ -144,11 +140,17 @@ psk_count_test() ->
     Psk = binary:copy(<<1>>, 32),
     ?assertMatch(
         <<_:32/binary>>,
-        fuin_key_schedule:psk_secret(Suite, [{<<1, 0, 0>>, Psk} || _ <- lists:seq(1, 65535)])
+        fuin_key_schedule:psk_secret(Suite, [
+            {{external, <<>>, <<>>}, Psk}
+         || _ <- lists:seq(1, 65535)
+        ])
     ),
     ?assertError(
         badarg,
-        fuin_key_schedule:psk_secret(Suite, [{<<1, 0, 0>>, Psk} || _ <- lists:seq(1, 65536)])
+        fuin_key_schedule:psk_secret(Suite, [
+            {{external, <<>>, <<>>}, Psk}
+         || _ <- lists:seq(1, 65536)
+        ])
     ).
 
 check_confirmation_tag_test() ->
@@ -197,14 +199,28 @@ no_secret_in_trace_test_() ->
             {joiner, [#{}, Secret, Secret, ~"context"]},
             {welcome, [#{}, Secret, Secret]},
             {epoch, [#{}, Secret, Secret, ~"context"]},
-            {psk_secret, [suite(1), [{not_an_id, Secret}]]},
-            {psk_secret, [suite(1), [Secret]]},
-            {psk_secret, [suite(1), apply(erlang, '++', [[{<<1, 0, 0>>, Secret}], improper])]},
-            {psk_secret, [suite(1), {<<1, 0, 0>>, Secret}]},
-            {psk_secret, [suite(1), Secret]},
             {check_confirmation_tag, [#{}, Secret, ~"hash", ~"tag"]},
             {confirmation_tag, [#{}, Secret, ~"hash"]},
             {sender_data, [suite(1), Secret, not_a_ciphertext]}
+        ]
+    ].
+
+psk_trace_test_() ->
+    Secret = ~"SECRETSECRETSECRETSECRETSECRETSE",
+    Id = {external, <<>>, <<>>},
+    [
+        ?_assertEqual(badarg, fuin_vectors:bare(fuin_key_schedule, psk_secret, [suite(1), Psks]))
+     || Psks <- [
+            [{not_an_id, Secret}],
+            [{Secret, Id}],
+            [{{resumption, Secret, <<>>, 1, <<>>}, Secret}],
+            [{{external, bad, <<>>}, Secret}],
+            [{Id, Secret}, {{external, bad, <<>>}, Secret}],
+            [{Id, not_a_psk}],
+            [Secret],
+            apply(erlang, '++', [[{Id, Secret}], improper]),
+            {Id, Secret},
+            Secret
         ]
     ].
 

@@ -77,14 +77,23 @@ member(Suite, Joiner, Psk) ->
 
 -doc """
 Chains the PSKs of one Commit into the PSK secret, section 8.4. Each element
-is an encoded PreSharedKeyID with its key, in the order the Commit lists them.
+is a PreSharedKeyID with its key, in the order the Commit lists them.
 No PSKs gives the all-zero secret.
 """.
--spec psk_secret(fuin_suite:t(), [{Id :: binary(), Psk :: binary()}]) -> binary().
+-spec psk_secret(fuin_suite:t(), [{fuin_wire:psk_id(), Psk :: binary()}]) -> binary().
 psk_secret(Suite, Psks) ->
     Count = count(Psks, 0),
     Zero = binary:copy(<<0>>, fuin_suite:nh(Suite)),
     chain(Suite, lists:enumerate(0, Psks), Count, Zero, Zero).
+
+%% A pair given the wrong way round would put the PSK in the trace of the
+%% encoder.
+label(Id, Index, Count) ->
+    try
+        <<(fuin_encode:psk_id(Id))/binary, Index:16, Count:16>>
+    catch
+        error:_ -> error(badarg)
+    end.
 
 %% Not length/1: it fails with the list, and so the PSKs, in the stack trace.
 count([], Count) when Count < 16#10000 -> Count;
@@ -93,10 +102,11 @@ count(_, _) -> error(badarg).
 
 chain(_, [], _, _, Secret) ->
     Secret;
-chain(Suite, [{Index, {Id, Psk}} | Rest], Count, Zero, Secret) when is_binary(Id) ->
+chain(Suite, [{Index, {Id, Psk}} | Rest], Count, Zero, Secret) ->
+    Label = label(Id, Index, Count),
     Extracted = fuin_suite:mac(Suite, Zero, Psk),
     Input = fuin_crypto:expand_with_label(
-        Suite, Extracted, ~"derived psk", <<Id/binary, Index:16, Count:16>>, fuin_suite:nh(Suite)
+        Suite, Extracted, ~"derived psk", Label, fuin_suite:nh(Suite)
     ),
     chain(Suite, Rest, Count, Zero, fuin_suite:mac(Suite, Input, Secret));
 chain(_, _, _, _, _) ->
