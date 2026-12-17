@@ -40,4 +40,5 @@ elp eqwalize-all
 - `src/` the library
 - `test/fuin_vectors.erl` loads a vector file by name
 - `scripts/vectors.sh` fetches the vectors; the commit is pinned inside it
+- `interop/ts-mls/` swaps messages with ts-mls in a container; `run.sh` runs it
 - `docs/adr/` decisions
