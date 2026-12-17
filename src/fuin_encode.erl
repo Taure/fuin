@@ -22,6 +22,10 @@ without the other fails.
     sender_data/1,
     key_package/1,
     leaf_node/1,
+    leaf_node_tbs/2,
+    leaf_hash_input/2,
+    node_hash_input/3,
+    parent_hash_input/3,
     proposal/1,
     psk_id/1,
     commit/1,
@@ -270,14 +274,30 @@ key_package(#{
     >>.
 
 -spec leaf_node(fuin_wire:leaf_node()) -> binary().
-leaf_node(#{
+leaf_node(#{signature := Signature} = Leaf) ->
+    <<(leaf_fields(Leaf))/binary, (vec(Signature))/binary>>.
+
+-doc """
+LeafNodeTBS, what the signature of a leaf node covers. A leaf that was made
+for a group, by an update or a commit, is bound to the group and to its place
+in the tree. A leaf from a key package is not, and the binding is ignored.
+""".
+-spec leaf_node_tbs(fuin_wire:leaf_node(), fuin_leaf_node:binding()) -> binary().
+leaf_node_tbs(#{source := Source} = Leaf, Binding) ->
+    <<(leaf_fields(Leaf))/binary, (bound(Source, Binding))/binary>>.
+
+bound({key_package, _, _}, _) ->
+    <<>>;
+bound(_, {GroupId, Leaf}) ->
+    <<(vec(GroupId))/binary, (number(32, Leaf))/binary>>.
+
+leaf_fields(#{
     encryption_key := EncryptionKey,
     signature_key := SignatureKey,
     credential := Credential,
     capabilities := Capabilities,
     source := Source,
-    extensions := Extensions,
-    signature := Signature
+    extensions := Extensions
 }) ->
     <<
         (vec(EncryptionKey))/binary,
@@ -285,9 +305,27 @@ leaf_node(#{
         (credential(Credential))/binary,
         (capabilities(Capabilities))/binary,
         (source(Source))/binary,
-        (extensions(Extensions))/binary,
-        (vec(Signature))/binary
+        (extensions(Extensions))/binary
     >>.
+
+-doc "TreeHashInput for a leaf. A blank leaf is `undefined`.".
+-spec leaf_hash_input(fuin_wire:u32(), fuin_wire:leaf_node() | undefined) -> binary().
+leaf_hash_input(Index, undefined) ->
+    <<1, (number(32, Index))/binary, 0>>;
+leaf_hash_input(Index, Leaf) ->
+    <<1, (number(32, Index))/binary, 1, (leaf_node(Leaf))/binary>>.
+
+-doc "TreeHashInput for a parent, over the tree hashes of its two children.".
+-spec node_hash_input(fuin_wire:parent_node() | undefined, binary(), binary()) -> binary().
+node_hash_input(undefined, Left, Right) ->
+    <<2, 0, (vec(Left))/binary, (vec(Right))/binary>>;
+node_hash_input(Parent, Left, Right) ->
+    <<2, 1, (parent_node(Parent))/binary, (vec(Left))/binary, (vec(Right))/binary>>.
+
+-doc "ParentHashInput, section 7.9.".
+-spec parent_hash_input(binary(), binary(), binary()) -> binary().
+parent_hash_input(EncryptionKey, ParentHash, SiblingHash) ->
+    <<(vec(EncryptionKey))/binary, (vec(ParentHash))/binary, (vec(SiblingHash))/binary>>.
 
 credential({basic, Identity}) ->
     <<1:16, (vec(Identity))/binary>>;
