@@ -60,7 +60,9 @@ leaves refused:
 A fuin member follows the commit OpenMLS sends in those two scenarios. fuin
 does not propose or make what they script, so the scenarios pass only in the
 runs where fuin neither proposes that PSK nor commits. The harness runs them
-and holds fuin to the refusal in the rest.
+and holds fuin to the refusal in the rest: against OpenMLS on three suites,
+288 runs pass and 480 end with `psk`. The 96 in which OpenMLS proposes and
+commits and fuin is the member who receives are the ones this ADR turns.
 
 Every member who stays works out the same answer. Each one knows when the
 members came in who came after it, and keeps no secret from before it came in

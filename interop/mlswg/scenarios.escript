@@ -4,25 +4,27 @@
 
 -define(LIMIT, 67108864).
 
-%% Scenarios of the working group that are left out, and why.
-skipped() ->
-    Before = "names a resumption PSK of an epoch from before a member came in, ADR 0003",
-    [
-        {"commit", ~"all_together_alice_proposes", Before},
-        {"commit", ~"all_together_bob_proposes", Before}
-    ].
+%% Scenarios of the working group that script what fuin refuses to do, with
+%% the members who do it. fuin does not propose a resumption PSK from before a
+%% member came in, and does not commit one along with an Add: ADR 0005. A run
+%% passes if none of these members is fuin, and must end with the refusal if
+%% one is. They go in a file of their own.
+refused() ->
+    #{
+        ~"all_together_alice_proposes" => [~"alice"],
+        ~"all_together_bob_proposes" => [~"alice", ~"bob"]
+    }.
 
 files() ->
     ["welcome_join", "application", "commit"].
 
 main(["configs", From, To]) ->
-    [written(File, From, To) || File <- files()],
-    [
-        io:format("skipped ~s/~s: ~s~n", [File, Script, Why])
-     || {File, Script, Why} <- skipped()
-    ],
-    ok;
-main(["check", Config, Result, Suites, Clients]) ->
+    Left = lists:append([written(File, From, To) || File <- files()]),
+    [] = maps:keys(refused()) -- [Script || {Script, _} <- Left],
+    ok = file:write_file(
+        filename:join(To, "refused.json"), json:encode(#{~"scripts" => maps:from_list(Left)})
+    );
+main(["check", Config, Result, Suites, Clients, Code]) ->
     true = code:add_patha(
         filename:join([
             filename:dirname(escript:script_name()),
@@ -33,19 +35,26 @@ main(["check", Config, Result, Suites, Clients]) ->
             "ebin"
         ])
     ),
-    #{runs := Runs, mixed := Mixed, failures := Failures, notes := Notes} = fuin_harness_runs:check(
-        scripts(Config), results(Result), list_to_integer(Suites), list_to_integer(Clients)
-    ),
+    #{runs := Runs, mixed := Mixed, refused := Refused, failures := Failures} =
+        fuin_harness_runs:check(scripts(Config), results(Result), #{
+            suites => list_to_integer(Suites),
+            clients => list_to_integer(Clients),
+            code => list_to_integer(Code),
+            refused => refused()
+        }),
     [io:format("  ~s~n", [Failure]) || Failure <- Failures],
-    [io:format("  not fuin: ~s~n", [Note]) || Note <- Notes],
     case Failures of
-        [] -> io:format("~b runs, ~b of them with both clients~n", [Runs, Mixed]);
-        _ -> halt(1)
+        [] ->
+            io:format("~b runs, ~b of them with both clients, ~b refused as they should be~n", [
+                Runs, Mixed, Refused
+            ]);
+        _ ->
+            halt(1)
     end;
 main(_) ->
     io:format(
         standard_error,
-        "scenarios.escript configs From To | check Config Result Suites Clients~n",
+        "scenarios.escript configs From To | check Config Result Suites Clients Code~n",
         []
     ),
     halt(2).
@@ -53,10 +62,9 @@ main(_) ->
 written(File, From, To) ->
     Name = File ++ ".json",
     Scripts = scripts(filename:join(From, Name)),
-    Skipped = [Script || {In, Script, _} <- skipped(), In =:= File],
-    [] = [Script || Script <- Skipped, not is_map_key(Script, Scripts)],
-    Kept = maps:without(Skipped, Scripts),
-    ok = file:write_file(filename:join(To, Name), json:encode(#{~"scripts" => Kept})).
+    Kept = maps:without(maps:keys(refused()), Scripts),
+    ok = file:write_file(filename:join(To, Name), json:encode(#{~"scripts" => Kept})),
+    maps:to_list(maps:with(maps:keys(refused()), Scripts)).
 
 scripts(Path) ->
     true = filelib:file_size(Path) =< ?LIMIT,
