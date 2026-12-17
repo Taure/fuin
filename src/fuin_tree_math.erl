@@ -1,0 +1,71 @@
+-module(fuin_tree_math).
+-moduledoc """
+Index arithmetic for the array form of a ratchet tree, RFC 9420 appendix C.
+
+Leaves sit at even indices and parents at odd ones. A ratchet tree is always
+full, so the leaf count is a power of two.
+
+Every function is partial. It fails with `function_clause` when the leaf count
+is not a power of two, when the node is outside the tree, or when the node has
+no answer: a leaf has no children, the root has no parent and no sibling. It
+never returns an index outside the tree. A caller holding an index taken from
+a message checks it with `in_tree/2` first.
+""".
+
+-export([in_tree/2, level/1, node_width/1, root/1, left/1, right/1, parent/2, sibling/2]).
+
+-export_type([index/0]).
+
+-type index() :: non_neg_integer().
+
+-define(FULL(Leaves),
+    (is_integer(Leaves) andalso Leaves > 0 andalso Leaves band (Leaves - 1) =:= 0)
+).
+-define(INSIDE(X, Leaves),
+    (?FULL(Leaves) andalso is_integer(X) andalso X >= 0 andalso X < 2 * Leaves - 1)
+).
+
+-doc "Whether a node index is inside the tree with this many leaves.".
+-spec in_tree(integer(), integer()) -> boolean().
+in_tree(X, Leaves) -> ?INSIDE(X, Leaves).
+
+-doc "Leaves are level 0, their parents level 1, and so on up.".
+-spec level(index()) -> non_neg_integer().
+level(X) when is_integer(X), X >= 0 ->
+    %% The trailing one bits of X are the trailing zero bits of X + 1.
+    log2((X + 1) band -(X + 1)).
+
+-doc "The number of nodes in the tree.".
+-spec node_width(pos_integer()) -> pos_integer().
+node_width(Leaves) when ?FULL(Leaves) -> 2 * Leaves - 1.
+
+-spec root(pos_integer()) -> index().
+root(Leaves) when ?FULL(Leaves) -> Leaves - 1.
+
+-doc "Fails for a leaf.".
+-spec left(index()) -> index().
+left(X) when X band 1 =:= 1 ->
+    X bxor (1 bsl (level(X) - 1)).
+
+-doc "Fails for a leaf.".
+-spec right(index()) -> index().
+right(X) when X band 1 =:= 1 ->
+    X bxor (3 bsl (level(X) - 1)).
+
+-doc "Fails for the root and for a node outside the tree.".
+-spec parent(index(), pos_integer()) -> index().
+parent(X, Leaves) when ?INSIDE(X, Leaves), X =/= Leaves - 1 ->
+    K = level(X),
+    B = (X bsr (K + 1)) band 1,
+    (X bor (1 bsl K)) bxor (B bsl (K + 1)).
+
+-doc "Fails for the root and for a node outside the tree.".
+-spec sibling(index(), pos_integer()) -> index().
+sibling(X, Leaves) ->
+    case parent(X, Leaves) of
+        P when X < P -> right(P);
+        P -> left(P)
+    end.
+
+log2(X) ->
+    length(integer_to_list(X, 2)) - 1.
