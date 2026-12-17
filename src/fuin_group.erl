@@ -1258,15 +1258,21 @@ received(Group, Change, Sender, Path) ->
         [Index || {Index, _} <- Added]
     ).
 
-%% The leaf a commit gives its sender is one a commit may carry, and the
-%% sender signed it. A member the commit removes can check this much of the
-%% path and no more.
+%% The leaf a commit gives its sender is one a commit may carry, the sender
+%% signed it, and its signature key is no other member's, section 7.3. A
+%% member the commit removes can check this much of the path and no more.
 leafed(_, _, _, undefined) ->
     ok;
-leafed(Group, #{rules := Rules}, Sender, #{leaf_node := Leaf}) ->
+leafed(Group, #{rules := Rules, tree := Tree}, Sender, #{leaf_node := Leaf}) ->
     #{suite := Suite, context := #{group_id := GroupId}} = Group,
+    #{signature_key := Key} = Leaf,
+    Taken = [
+        Index
+     || {Index, #{signature_key := Held}} <- fuin_tree:members(Tree), Held =:= Key, Index =/= Sender
+    ],
     maybe
         ok ?= fuin_leaf_node:suits(Suite, Leaf, commit, Rules),
+        ok ?= check(Taken =:= [], duplicate_key),
         check(fuin_leaf_node:verify(Suite, Leaf, {GroupId, Sender}), signature)
     end.
 
