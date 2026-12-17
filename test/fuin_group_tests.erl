@@ -767,3 +767,19 @@ forged_test_() ->
                 ?_assertMatch({ok, _, _}, fuin_group:commit(Ready, #{}))
             end
         ].
+
+%% The example in the README, as it stands there.
+readme_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    Forever = {0, 16#FFFFFFFFFFFFFFFF},
+    {AliceKp, AlicePriv} = fuin_key_package:new(
+        Suite, fuin_suite:key_pair(Suite), ~"alice", Forever
+    ),
+    {BobKp, BobPriv} = fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"bob", Forever),
+    {ok, Alice0} = fuin_group:create(Suite, ~"a group id", AliceKp, AlicePriv, #{}),
+    {ok, #{welcome := {welcome, Welcome}}, Staged} =
+        fuin_group:commit(Alice0, #{proposals => [{add, BobKp}]}),
+    {ok, Alice1} = fuin_group:merge(Staged),
+    {ok, Bob1} = fuin_group:join(Welcome, BobKp, BobPriv, #{}),
+    {ok, Message, _Alice2} = fuin_group:seal(Alice1, ~"hello", #{}),
+    ?assertMatch({ok, {application, 0, ~"hello"}, _}, fuin_group:handle(Bob1, Message, #{})).
