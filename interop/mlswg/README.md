@@ -19,7 +19,7 @@ It needs Docker. The results of each scenario file are in `run/`.
 Every scenario runs once with the handshake as PublicMessage and once as
 PrivateMessage. Against itself, on all seven cipher suites. Against another
 implementation, with the members of each scenario handed to the two clients
-in every way:
+in every way, and those of `deep_random` in one:
 
 - [OpenMLS](https://github.com/openmls/openmls), on the three suites its
   interop client has: 3270 runs, 3006 of them with both in the group.
@@ -50,15 +50,16 @@ The scenario files:
   the members who do that are not fuin, and must end with `psk` if one is.
   Against OpenMLS 288 of the 768 runs pass and 480 end that way, against
   mls-rs 672 and 1120 of 1792.
-
 - `deep_random`: one scenario of 841 members and 1670 steps. Hundreds of
-  Adds, Removes and Updates, proposed by one member and committed by
-  another, in a group of up to 60, and members who come in from outside,
-  some in place of their own leaf. There are too many ways to hand that many
-  members out, so the runner draws one, anew for every suite and handshake:
-  two runs a suite, and with another implementation about half the members
-  are fuin in each. The draw differs from run to run, so a failure may not
-  come back. The result in `run/` names who got which member.
+  Adds and Removes in the commits themselves, hundreds of Updates proposed
+  by one member and committed by another, in a group of up to 70, and
+  members who come in from outside, some in place of their own leaf. There
+  are too many ways to hand that many members out, so the runner draws one,
+  anew for every suite and handshake: two runs a suite, and with another
+  implementation about half the members are fuin in each. The draw differs
+  from run to run, so a failure may not come back on the next. It is a
+  finding until it is explained. The result in `run/` names who got which
+  member, and the next run removes it.
 
 ## What does not
 

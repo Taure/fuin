@@ -33,7 +33,6 @@ main(["configs", From, To, Drawn]) ->
     [[] = written(File, From, Drawn) || File <- drawn()],
     ok;
 main(["check", Config, Result, Suites, Clients, Code, Ways]) ->
-    true = lists:member(Ways, ["all", "drawn"]),
     true = code:add_patha(
         filename:join([
             filename:dirname(escript:script_name()),
@@ -50,7 +49,7 @@ main(["check", Config, Result, Suites, Clients, Code, Ways]) ->
             clients => list_to_integer(Clients),
             code => list_to_integer(Code),
             refused => refused(),
-            ways => list_to_atom(Ways)
+            ways => ways(Ways)
         }),
     [io:format("  ~s~n", [Failure]) || Failure <- Failures],
     case Failures of
@@ -71,6 +70,9 @@ main(_) ->
         []
     ),
     halt(2).
+
+ways("all") -> all;
+ways("drawn") -> drawn.
 
 written(File, From, To) ->
     Name = File ++ ".json",

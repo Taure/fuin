@@ -140,57 +140,114 @@ nothing_test() ->
 %% One way to hand the members out for each suite and handshake, drawn by
 %% the runner: the count is known, and with two clients each run has both.
 drawn_test() ->
-    Drawn = fun(Suites, Actors) ->
-        #{
-            Script => [
-                #{~"cipher_suite" => Suite, ~"encrypt_flag" => Encrypted, ~"actors" => Named}
-             || Suite <- Suites, Encrypted <- [true, false]
-            ]
-         || Script := Named <- Actors
-        }
-    end,
-    Pair = #{~"alice" => ~"fuin", ~"bob" => ~"OpenMLS"},
-    Three = #{~"alice" => ~"OpenMLS", ~"bob" => ~"fuin", ~"carol" => ~"fuin"},
-    Mine = fun(Named) -> #{Name => ~"fuin" || Name := _ <- Named} end,
-    Asked = fun(Suites, Clients) -> (asked(Suites, Clients, 0))#{ways => drawn} end,
+    Mine = crowd([{~"fuin", 70}]),
+    Both = crowd([{~"fuin", 40}, {~"OpenMLS", 30}]),
+    Other = crowd([{~"OpenMLS", 40}, {~"fuin", 30}]),
     ?assertMatch(
-        #{runs := 28, mixed := 0, failures := []},
-        check(
-            Drawn(lists:seq(1, 7), #{~"pair" => Mine(Pair), ~"three" => Mine(Three)}), Asked(7, 1)
-        )
+        #{runs := 14, mixed := 0, failures := []},
+        drawn(lists:seq(1, 7), [{true, Mine}, {false, Mine}], 7, 1)
     ),
     ?assertMatch(
-        #{runs := 4, mixed := 4, failures := []},
-        check(Drawn([2], #{~"pair" => Pair, ~"three" => Three}), Asked(1, 2))
+        #{runs := 2, mixed := 2, failures := []},
+        drawn([2], [{true, Both}, {false, Other}], 1, 2)
     ),
-    [_] = failures(Drawn([2], #{~"pair" => Mine(Pair), ~"three" => Three}), Asked(1, 2)),
-    [_, _] = failures(Drawn([2, 2], #{~"pair" => Pair, ~"three" => Three}), Asked(1, 2)),
-    [_, _] = failures(Drawn([2], #{~"pair" => Pair, ~"three" => Three}), asked(1, 2, 0)),
-    [_, _] = failures(runs([2], [~"fuin", ~"OpenMLS"]), Asked(1, 2)).
+    #{failures := [_]} = drawn([2], [{true, Both}, {false, Mine}], 1, 2),
+    #{failures := [_]} = drawn([2, 2], [{true, Both}, {false, Other}], 1, 2),
+    #{failures := [_]} = drawn([2], [{true, Both}, {true, Other}], 1, 2),
+    #{failures := [_]} = drawn([2], [{true, Both}], 1, 2),
+    #{failures := [_]} = drawn([2], [{true, Mine}, {true, Mine}], 1, 1),
+    #{failures := [_]} = fuin_harness_runs:check(
+        steps(Both), #{~"crowd" => [run(2, true, Both), run(2, false, Other)]}, asked(1, 2, 0)
+    ).
 
-%% A failed run of many members says how many each client got.
+%% Who gets which member is drawn only where there are many of them.
+few_test() ->
+    Many = crowd([{~"fuin", 32}, {~"OpenMLS", 32}]),
+    Few = crowd([{~"fuin", 32}, {~"OpenMLS", 31}]),
+    #{failures := []} = drawn([2], [{true, Many}, {false, Many}], 1, 2),
+    #{failures := [Failure]} = drawn([2], [{true, Few}, {false, Few}], 1, 2),
+    ?assertEqual(~"crowd: 63 members are too few to draw", iolist_to_binary(Failure)).
+
+%% A failed run of many members says how many each client got, for the first
+%% few clients.
 crowd_test() ->
-    Actors =
-        #{
-            <<"actor", (integer_to_binary(Each))/binary>> => Client
-         || {Client, Count} <- [{~"fuin", 12}, {~"OpenMLS", 5}],
-            Each <- lists:seq(Count, 2 * Count - 1)
-        },
-    Run = fun(Encrypted) ->
-        #{~"cipher_suite" => 2, ~"encrypt_flag" => Encrypted, ~"actors" => Actors}
-    end,
-    Steps = [#{~"actor" => Actor, ~"action" => ~"createKeyPackage"} || Actor := _ <- Actors],
+    Both = crowd([{~"fuin", 40}, {~"OpenMLS", 30}]),
     #{failures := [Failure, Ended]} = fuin_harness_runs:check(
-        #{~"crowd" => Steps},
-        #{~"crowd" => [Run(true), failed(Run(false))]},
+        steps(Both),
+        #{~"crowd" => [run(2, true, Both), failed(run(2, false, Both))]},
         (asked(1, 2, 0))#{ways => drawn}
     ),
     ?assertEqual(
-        <<"crowd: suite 2, encrypted handshake false, 5 members to OpenMLS ",
-            "12 members to fuin step 3: no ??">>,
+        <<"crowd: suite 2, encrypted handshake false, 30 members to OpenMLS ",
+            "40 members to fuin step 3: no ??">>,
         iolist_to_binary(Failure)
     ),
-    ?assertEqual(~"the runner ended with 0, not 1", iolist_to_binary(Ended)).
+    ?assertEqual(~"the runner ended with 0, not 1", iolist_to_binary(Ended)),
+    Many = crowd([{~"fuin", 13} | [{integer_to_binary(Each), 13} || Each <- lists:seq(1, 5)]]),
+    #{failures := [Listed]} = fuin_harness_runs:check(
+        steps(Many),
+        #{~"crowd" => [run(2, true, Many), failed(run(2, false, Many))]},
+        (asked(1, 2, 1))#{ways => drawn}
+    ),
+    ?assertEqual(
+        <<"crowd: suite 2, encrypted handshake false, 13 members to 1 13 members to 2 ",
+            "13 members to 3 13 members to 4 and 2 more clients step 3: no ??">>,
+        iolist_to_binary(Listed)
+    ).
+
+%% Up to 16 members are named.
+named_test() ->
+    Named = fun(Count) ->
+        Actors = crowd([{~"fuin", Count}]),
+        #{failures := [Failure]} = fuin_harness_runs:check(
+            steps(Actors),
+            #{~"crowd" => [failed(run(2, true, Actors)), run(2, false, Actors)]},
+            asked(1, 1, 1)
+        ),
+        iolist_to_binary(Failure)
+    end,
+    ?assertMatch(
+        <<"crowd: suite 2, encrypted handshake true, member10=fuin member11=fuin ", _/binary>>,
+        Named(16)
+    ),
+    ?assertEqual(
+        ~"crowd: suite 2, encrypted handshake true, 17 members to fuin step 3: no ??",
+        Named(17)
+    ).
+
+%% Members by name, each with the client it is handed to.
+crowd(Counts) ->
+    Clients = [Client || {Client, Count} <- Counts, _ <- lists:seq(1, Count)],
+    maps:from_list(
+        lists:zip(
+            [
+                <<"member", (integer_to_binary(9 + Each))/binary>>
+             || Each <- lists:seq(1, length(Clients))
+            ],
+            Clients
+        )
+    ).
+
+steps(Actors) ->
+    #{~"crowd" => [#{~"actor" => Actor, ~"action" => ~"createKeyPackage"} || Actor := _ <- Actors]}.
+
+run(Suite, Encrypted, Actors) ->
+    #{~"cipher_suite" => Suite, ~"encrypt_flag" => Encrypted, ~"actors" => Actors}.
+
+%% The runs of a scenario that is drawn: for each suite one with each of the
+%% handshakes given, and who got which member in it.
+drawn(Suites, Each, Asked, Clients) ->
+    [{_, Actors} | _] = Each,
+    fuin_harness_runs:check(
+        steps(Actors),
+        #{
+            ~"crowd" => [
+                run(Suite, Encrypted, Given)
+             || Suite <- Suites, {Encrypted, Given} <- Each
+            ]
+        },
+        (asked(Asked, Clients, 0))#{ways => drawn}
+    ).
 
 asked(Suites, Clients, Code) ->
     #{suites => Suites, clients => Clients, code => Code, refused => #{}}.

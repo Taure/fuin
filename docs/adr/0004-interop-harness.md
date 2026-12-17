@@ -96,10 +96,10 @@ the runner and the scenarios.
    are fetched with network access and compiled without. It runs like the
    runner: read-only root, no capabilities, the same sealed network. The
    runner then hands the members of each scenario to the two clients in
-   every way, on the suites the other one has. The check knows from the
-   scenario how many runs there must be, that no two of them may be the
-   same, and how many must have both clients, so a runner that paired
-   nothing, or lost pairings, does not pass. It is a module of the client,
+   every way, on the suites the other one has, but for point 11. The check
+   knows from the scenario how many runs there must be, that no two of them
+   may be the same, and how many must have both clients, so a runner that
+   paired nothing, or lost pairings, does not pass. It is a module of the client,
    `fuin_harness_runs`, with tests. A run counts as someone else's only when
    every member is named and none is fuin. Its failure is told apart in what
    is printed, and fails the run all the same, since the runner says so.
@@ -112,20 +112,24 @@ the runner and the scenarios.
     way to hand them to two clients is more runs than there is time for. The
     runner has a mode for it, `-random`: it draws one way for each suite and
     each handshake. `run.sh` runs the file that way and no other, and the
-    check then asks for two runs a suite, each with both clients in the
-    group when there are two. One more line of the runner is changed where
+    check then asks for two runs a suite, one for each handshake, each with
+    both clients in the group when there are two. That last holds by chance,
+    and only for many members: the check takes no scenario of fewer than 64
+    to be drawn. One more line of the runner is changed where
     it is built: in that mode it keeps no record of the calls it made. It
     prints the record with the results, some 50 MB a run, and holds all of
     them until the end, which is past both the 64 MB the host reads and the
     memory the container gets. The draw is the runner's and it takes no
     seed, so two runs of `run.sh` do not hand the members out alike, and a
-    failure may not come back. The result names who got which member.
+    failure may not come back. It is a finding until it is explained, and
+    not one to run again until it passes. The result names who got which
+    member, and the next run removes it.
 
 ## Consequences
 
-fuin passes 19 of the working group's 21 scenarios in `welcome_join`,
-`application`, `commit` and `external_join`, the one in `deep_random`, and
-one scenario of our own. In the other two it refuses a part.
+fuin passes 20 of the working group's 22 scenarios, 19 in `welcome_join`,
+`application`, `commit` and `external_join` and the one in `deep_random`,
+and one scenario of our own. In the other two it refuses a part.
 
 - Against itself: on seven suites, with the handshake in the open and
   encrypted. 280 runs pass, and 28 of the other two end with the refusal.
