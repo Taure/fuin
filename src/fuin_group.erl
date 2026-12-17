@@ -111,6 +111,9 @@ and a nonce twice.
 - `max_leaves`, `max_proposals`, `kept_epochs`: how large the tree may get,
   how many proposals an epoch may hold, and how many epochs, the current one
   among them, a resumption PSK may come from.
+
+The members of a group should hold to the same limits. A commit that one of
+them refuses as too large, the others move on with.
 """.
 -type create_options() :: #{
     extensions => [fuin_wire:extension()],
