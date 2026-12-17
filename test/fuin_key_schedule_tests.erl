@@ -199,19 +199,28 @@ no_secret_in_trace_test_() ->
             {joiner, [#{}, Secret, Secret, ~"context"]},
             {welcome, [#{}, Secret, Secret]},
             {epoch, [#{}, Secret, Secret, ~"context"]},
-            {psk_secret, [suite(1), [{not_an_id, Secret}]]},
-            {psk_secret, [suite(1), [Secret]]},
-            {psk_secret, [
-                suite(1), apply(erlang, '++', [[{{external, <<>>, <<>>}, Secret}], improper])
-            ]},
-            {psk_secret, [suite(1), {{external, <<>>, <<>>}, Secret}]},
-            {psk_secret, [
-                suite(1), [{{external, <<>>, <<>>}, Secret}, {{external, bad, <<>>}, Secret}]
-            ]},
-            {psk_secret, [suite(1), Secret]},
             {check_confirmation_tag, [#{}, Secret, ~"hash", ~"tag"]},
             {confirmation_tag, [#{}, Secret, ~"hash"]},
             {sender_data, [suite(1), Secret, not_a_ciphertext]}
+        ]
+    ].
+
+psk_trace_test_() ->
+    Secret = ~"SECRETSECRETSECRETSECRETSECRETSE",
+    Id = {external, <<>>, <<>>},
+    [
+        ?_assertEqual(badarg, fuin_vectors:bare(fuin_key_schedule, psk_secret, [suite(1), Psks]))
+     || Psks <- [
+            [{not_an_id, Secret}],
+            [{Secret, Id}],
+            [{{resumption, Secret, <<>>, 1, <<>>}, Secret}],
+            [{{external, bad, <<>>}, Secret}],
+            [{Id, Secret}, {{external, bad, <<>>}, Secret}],
+            [{Id, not_a_psk}],
+            [Secret],
+            apply(erlang, '++', [[{Id, Secret}], improper]),
+            {Id, Secret},
+            Secret
         ]
     ].
 

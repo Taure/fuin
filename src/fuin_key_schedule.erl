@@ -86,6 +86,15 @@ psk_secret(Suite, Psks) ->
     Zero = binary:copy(<<0>>, fuin_suite:nh(Suite)),
     chain(Suite, lists:enumerate(0, Psks), Count, Zero, Zero).
 
+%% A pair given the wrong way round would put the PSK in the trace of the
+%% encoder.
+label(Id, Index, Count) ->
+    try
+        <<(fuin_encode:psk_id(Id))/binary, Index:16, Count:16>>
+    catch
+        error:_ -> error(badarg)
+    end.
+
 %% Not length/1: it fails with the list, and so the PSKs, in the stack trace.
 count([], Count) when Count < 16#10000 -> Count;
 count([_ | Rest], Count) -> count(Rest, Count + 1);
@@ -94,7 +103,7 @@ count(_, _) -> error(badarg).
 chain(_, [], _, _, Secret) ->
     Secret;
 chain(Suite, [{Index, {Id, Psk}} | Rest], Count, Zero, Secret) ->
-    Label = <<(fuin_encode:psk_id(Id))/binary, Index:16, Count:16>>,
+    Label = label(Id, Index, Count),
     Extracted = fuin_suite:mac(Suite, Zero, Psk),
     Input = fuin_crypto:expand_with_label(
         Suite, Extracted, ~"derived psk", Label, fuin_suite:nh(Suite)
