@@ -22,8 +22,7 @@ concurrency:
 
 jobs:
   ci:
-    # The fix for Taure/erlang-ci#91, which no release carries yet.
-    uses: Taure/erlang-ci/.github/workflows/ci.yml@ab9b70c1b6de3c6051b1ff5672fe1fd41480b78b
+    uses: Taure/erlang-ci/.github/workflows/ci.yml@v2.4.2
     permissions:
       contents: write
       pull-requests: write
@@ -47,6 +46,6 @@ jobs:
   release:
     needs: ci
     if: ${{ github.event_name == 'push' }}
-    uses: Taure/erlang-ci/.github/workflows/release.yml@v2.4.1
+    uses: Taure/erlang-ci/.github/workflows/release.yml@v2.4.2
     permissions:
       contents: write
