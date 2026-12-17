@@ -353,3 +353,161 @@ strict_list_test() ->
         {badmatch, not_an_extension},
         apply(fuin_encode, proposal, [{group_context_extensions, [{1, <<>>}, not_an_extension]}])
     ).
+
+context() ->
+    #{
+        version => 1,
+        cipher_suite => 2,
+        group_id => ~"id",
+        epoch => 3,
+        tree_hash => ~"tree",
+        confirmed_transcript_hash => ~"hash",
+        extensions => []
+    }.
+
+framed(Sender, Body) ->
+    #{
+        group_id => ~"id",
+        epoch => 5,
+        sender => Sender,
+        authenticated_data => ~"a",
+        content => Body
+    }.
+
+framed_content_test() ->
+    ?assertEqual(
+        <<2, "id", 5:64, 1, 7:32, 1, "a", 1, 2, "hi">>,
+        fuin_encode:framed_content(framed({member, 7}, {application, ~"hi"}))
+    ).
+
+content_tbs_test_() ->
+    Context = fuin_encode:group_context(context()),
+    Remove = {proposal, {remove, 6}},
+    Commit = {commit, #{proposals => [], path => undefined}},
+    [
+        ?_assertEqual(
+            <<1:16, Number:16, (fuin_encode:framed_content(framed(Sender, Body)))/binary,
+                Signed/binary>>,
+            fuin_encode:content_tbs(Wire, framed(Sender, Body), context())
+        )
+     || {Wire, Number, Sender, Body, Signed} <- [
+            {public_message, 1, {member, 7}, Remove, Context},
+            {private_message, 2, {member, 7}, Remove, Context},
+            {public_message, 1, new_member_commit, Commit, Context},
+            {public_message, 1, {external, 2}, Remove, <<>>},
+            {public_message, 1, new_member_proposal, Remove, <<>>}
+        ]
+    ].
+
+auth_test_() ->
+    Commit = {commit, #{proposals => [], path => undefined}},
+    [
+        ?_assertEqual(
+            <<3, "sig">>,
+            fuin_encode:auth({application, ~"hi"}, #{
+                signature => ~"sig", confirmation_tag => undefined
+            })
+        ),
+        ?_assertEqual(
+            <<3, "sig", 3, "tag">>,
+            fuin_encode:auth(Commit, #{signature => ~"sig", confirmation_tag => ~"tag"})
+        )
+    ].
+
+authenticated_content_test_() ->
+    Commit = {commit, #{proposals => [], path => undefined}},
+    Content = framed({member, 7}, Commit),
+    Framed = fuin_encode:framed_content(Content),
+    Signed = #{
+        wire_format => public_message,
+        content => Content,
+        auth => #{signature => ~"sig", confirmation_tag => ~"tag"}
+    },
+    Proposal = Signed#{
+        content := framed({member, 7}, {proposal, {remove, 6}}),
+        auth := #{signature => ~"sig", confirmation_tag => undefined}
+    },
+    [
+        ?_assertEqual(
+            <<1:16, Framed/binary, 3, "sig", 3, "tag">>, fuin_encode:authenticated_content(Signed)
+        ),
+        ?_assertEqual(
+            <<2:16, Framed/binary, 3, "sig", 3, "tag">>,
+            fuin_encode:authenticated_content(Signed#{wire_format := private_message})
+        ),
+        ?_assertEqual(<<1:16, Framed/binary, 3, "sig">>, fuin_encode:transcript_input(Signed)),
+        ?_assertEqual(
+            <<2:16, Framed/binary, 3, "sig">>,
+            fuin_encode:transcript_input(Signed#{wire_format := private_message})
+        ),
+        ?_assertEqual(
+            <<1:16, 2, "id", 5:64, 1, 7:32, 1, "a", 2, 3:16, 6:32, 3, "sig">>,
+            fuin_encode:authenticated_content(Proposal)
+        ),
+        ?_assertError({badmatch, _}, fuin_encode:transcript_input(Proposal))
+    ].
+
+aad_test_() ->
+    [
+        ?_assertEqual(
+            <<2, "id", 5:64, Byte, 1, "a">>, fuin_encode:content_aad(~"id", 5, Type, ~"a")
+        )
+     || {Byte, Type} <- [{1, application}, {2, proposal}, {3, commit}]
+    ] ++
+        [
+            ?_assertEqual(<<2, "id", 5:64, Byte>>, fuin_encode:sender_data_aad(~"id", 5, Type))
+         || {Byte, Type} <- [{1, application}, {2, proposal}, {3, commit}]
+        ].
+
+sender_data_test_() ->
+    [
+        ?_assertEqual(
+            <<7:32, 9:32, "abcd">>,
+            fuin_encode:sender_data(#{leaf => 7, generation => 9, reuse_guard => ~"abcd"})
+        ),
+        ?_assertError(
+            function_clause,
+            apply(fuin_encode, sender_data, [
+                #{leaf => 7, generation => 9, reuse_guard => ~"abc"}
+            ])
+        ),
+        ?_assertError(
+            function_clause,
+            apply(fuin_encode, sender_data, [
+                #{leaf => 7, generation => 1 bsl 32, reuse_guard => ~"abcd"}
+            ])
+        )
+    ].
+
+private_content_test_() ->
+    Auth = #{signature => ~"sig", confirmation_tag => undefined},
+    Commit = {commit, #{proposals => [], path => undefined}},
+    [
+        ?_assertEqual(
+            <<2, "hi", 3, "sig">>, fuin_encode:private_content({application, ~"hi"}, Auth, 0)
+        ),
+        ?_assertEqual(
+            <<2, "hi", 3, "sig", 0, 0, 0>>,
+            fuin_encode:private_content({application, ~"hi"}, Auth, 3)
+        ),
+        ?_assertEqual(
+            <<3:16, 6:32, 3, "sig", 0>>,
+            fuin_encode:private_content({proposal, {remove, 6}}, Auth, 1)
+        ),
+        ?_assertEqual(
+            <<0, 0, 3, "sig", 3, "tag">>,
+            fuin_encode:private_content(Commit, Auth#{confirmation_tag := ~"tag"}, 0)
+        )
+    ] ++
+        [
+            ?_assertEqual(badarg, fuin_vectors:bare(fuin_encode, private_content, Args))
+         || Args <- [
+                [{application, ~"SECRET"}, Auth, -1],
+                [{application, ~"SECRET"}, Auth, many],
+                [{application, ~"SECRET"}, #{}, 0],
+                [{application, not_data}, Auth, 0],
+                [{application, ~"SECRET"}, Auth#{confirmation_tag := ~"tag"}, 0],
+                [Commit, Auth, 0],
+                [~"SECRET", Auth, 0]
+            ]
+        ].

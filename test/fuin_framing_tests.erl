@@ -25,7 +25,7 @@ vector_test_() ->
 
 received_public(V, Kind) ->
     Suite = fuin_vectors:suite(V),
-    {ok, {public_message, Message}, <<>>} = fuin_decode:message(
+    {ok, {public_message, Message}} = fuin_decode:message(
         fuin_vectors:hex(V, <<Kind/binary, "_pub">>)
     ),
     ?assertEqual(
@@ -48,7 +48,7 @@ sent_public(V, Kind) ->
     Content = content(V, Kind),
     Auth = auth(V, public_message, Content),
     {ok, Message} = fuin_framing:public(Suite, Key, Content, Auth, context(V)),
-    {ok, {public_message, Read}, <<>>} = fuin_decode:message(
+    {ok, {public_message, Read}} = fuin_decode:message(
         fuin_encode:message({public_message, Message})
     ),
     ?assertEqual(Message, Read),
@@ -73,7 +73,7 @@ no_public_application(V) ->
     ).
 
 received_private(V, Kind) ->
-    {ok, {private_message, Message}, <<>>} = fuin_decode:message(
+    {ok, {private_message, Message}} = fuin_decode:message(
         fuin_vectors:hex(V, <<Kind/binary, "_priv">>)
     ),
     {ok, Content, _, _} = unprotected(V, Message),
@@ -88,7 +88,7 @@ sent_private(V, Kind) ->
     {Message, _} = fuin_framing:private(
         Suite, tree(V), fuin_vectors:hex(V, ~"sender_data_secret"), Content, Auth, 7
     ),
-    {ok, {private_message, Read}, <<>>} = fuin_decode:message(
+    {ok, {private_message, Read}} = fuin_decode:message(
         fuin_encode:message({private_message, Message})
     ),
     ?assertEqual(Message, Read),
@@ -127,10 +127,10 @@ content(V, Kind) ->
     }.
 
 body(V, ~"proposal") ->
-    {ok, Proposal, <<>>} = fuin_decode:proposal(fuin_vectors:hex(V, ~"proposal")),
+    {ok, Proposal} = fuin_decode:proposal(fuin_vectors:hex(V, ~"proposal")),
     {proposal, Proposal};
 body(V, ~"commit") ->
-    {ok, Commit, <<>>} = fuin_decode:commit(fuin_vectors:hex(V, ~"commit")),
+    {ok, Commit} = fuin_decode:commit(fuin_vectors:hex(V, ~"commit")),
     {commit, Commit};
 body(V, ~"application") ->
     {application, fuin_vectors:hex(V, ~"application")}.

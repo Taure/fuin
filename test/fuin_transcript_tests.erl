@@ -11,7 +11,7 @@ vector_test_() ->
 hashes(V) ->
     Suite = fuin_vectors:suite(V),
     Bytes = fuin_vectors:hex(V, ~"authenticated_content"),
-    {ok, Commit, <<>>} = fuin_decode:authenticated_content(Bytes),
+    {ok, Commit} = fuin_decode:authenticated_content(Bytes),
     #{content := #{content := {commit, _}}} = Commit,
     Tag = tag(Commit),
     ?assertEqual(Bytes, fuin_encode:authenticated_content(Commit)),
