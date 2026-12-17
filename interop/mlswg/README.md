@@ -19,7 +19,7 @@ Every scenario runs once with the handshake as PublicMessage and once as
 PrivateMessage. Against itself, on all seven cipher suites. Against
 [OpenMLS](https://github.com/openmls/openmls), on the three suites its
 interop client has, with the members of each scenario handed to the two
-clients in every way: 2208 runs, 2028 of them with both in the group.
+clients in every way: 2976 runs, 2772 of them with both in the group.
 
 - `welcome_join`: joining from a Welcome, with and without an update path,
   with an external PSK, and with the ratchet tree sent beside the Welcome.
@@ -30,13 +30,16 @@ clients in every way: 2208 runs, 2028 of them with both in the group.
   external PSKs and resumption PSKs, by reference and by value.
 - `together`: our own. Add, Remove, Update, GroupContextExtensions and two
   external PSKs in one commit, then a message from the member who joined.
+- `refused`: `all_together_alice_proposes` and `all_together_bob_proposes`
+  from `commit`. One member proposes a resumption PSK from before two others
+  came in, and a commit removes those two, adds two more and names it. fuin
+  follows that commit when another sends it. It does not propose that PSK on
+  its own or commit it along with an Add: see ADR 0005. So a run passes if
+  the members who do that are not fuin, and must end with `psk` if one is.
+  Against OpenMLS 288 of the 768 runs pass and 480 end that way.
 
 ## What does not
 
-- `commit/all_together_alice_proposes` and `commit/all_together_bob_proposes`
-  name a resumption PSK of an epoch from before a member came in. fuin does
-  not propose one and refuses a commit that names one: see ADR 0003. OpenMLS
-  sends it, so here the two do not interoperate. The run prints both names.
 - `branch`, `external_join`, `external_proposals`, `reinit` and `deep_random`
   need external commits, ReInit, branching or proposals from outside the
   group. fuin refuses those and the client answers them as unimplemented.
@@ -45,8 +48,7 @@ clients in every way: 2208 runs, 2028 of them with both in the group.
 
 Suites 4 to 7 through the harness against another implementation: OpenMLS's
 client has suites 1 to 3. A run in which no member is fuin is OpenMLS against
-itself. A failure there is printed as not fuin's, and fails the run all the
-same.
+itself. A failure there is printed as such, and fails the run all the same.
 
 ## Containment
 

@@ -1,7 +1,7 @@
 -module(fuin_harness_runs).
 -moduledoc """
 Whether the runs the test runner reports are the ones a scenario file asks
-for, and whether they passed.
+for, and whether they went as they should.
 
 A scenario runs for each suite, with the handshake in the open and encrypted,
 and for each way to hand its members to the clients. So the number of runs is
@@ -9,46 +9,86 @@ known before the runner says anything, and so is the number of them that have
 both clients in the group. A runner that ran nothing, ran the same pairing
 twice or paired nothing does not pass.
 
-A run is someone else's only when there is more than one client, every member
-of the scenario is in it and none of them is fuin. Anything else is ours, and
-ours must pass.
+A run must pass, with one exception. A scenario may name members who do what
+fuin refuses to do, each with the step at which it does it. A run in which
+fuin is one of them must end with that refusal, at the first such step, and
+nothing else. One in which it is none of them must pass.
+
+The runner ends with 1 if any run stopped and with 0 if none did. Anything
+else is a failure too.
 """.
 
--export([check/4]).
+-export([check/3]).
 
--export_type([verdict/0]).
+-export_type([asked/0, verdict/0]).
+
+-doc """
+What was asked of the runner and how it ended. `refused` has, for a scenario,
+the members who must not be fuin for it to pass, each with the step at which
+fuin refuses.
+""".
+-type asked() :: #{
+    suites := pos_integer(),
+    clients := pos_integer(),
+    code := integer(),
+    refused := #{binary() => [{binary(), non_neg_integer()}]}
+}.
 
 -type verdict() :: #{
     runs := non_neg_integer(),
     mixed := non_neg_integer(),
-    failures := [iodata()],
-    notes := [iodata()]
+    refused := non_neg_integer(),
+    stopped := non_neg_integer(),
+    failures := [iodata()]
 }.
 
--spec check(term(), term(), pos_integer(), pos_integer()) -> verdict().
-check(Scripts, Results, Suites, Clients) when
+-define(REFUSAL, ~"rpc error: code = InvalidArgument desc = psk").
+
+-spec check(term(), term(), asked()) -> verdict().
+check(Scripts, Results, #{code := Code} = Asked) when
     is_map(Scripts), map_size(Scripts) > 0, is_map(Results)
 ->
     Checked = [
-        checked(Script, Steps, maps:get(Script, Results, none), Suites, Clients)
+        checked(Script, Steps, maps:get(Script, Results, none), Asked)
      || {Script, Steps} <- lists:sort(maps:to_list(Scripts))
     ],
+    Stopped = lists:sum([Each || #{stopped := Each} <- Checked]),
+    Ended =
+        case Stopped of
+            0 -> 0;
+            _ -> 1
+        end,
     #{
         runs => lists:sum([Runs || #{runs := Runs} <- Checked]),
         mixed => lists:sum([Mixed || #{mixed := Mixed} <- Checked]),
-        failures => [Failure || #{failures := Failures} <- Checked, Failure <- Failures],
-        notes => [Note || #{notes := Notes} <- Checked, Note <- Notes]
+        refused => lists:sum([Refused || #{refused := Refused} <- Checked]),
+        stopped => Stopped,
+        failures =>
+            [Failure || #{failures := Failures} <- Checked, Failure <- Failures] ++
+            [
+                io_lib:format("the runner ended with ~b, not ~b", [Code, Ended])
+             || Code =/= Ended
+            ]
     };
-check(_, _, _, _) ->
-    #{runs => 0, mixed => 0, failures => ["no scenarios, or no runs"], notes => []}.
+check(_, _, _) ->
+    #{
+        runs => 0,
+        mixed => 0,
+        refused => 0,
+        stopped => 0,
+        failures => ["no scenarios, or no runs"]
+    }.
 
--spec checked(term(), term(), term(), pos_integer(), pos_integer()) -> verdict().
-checked(Script, Steps, Results, Suites, Clients) when is_list(Steps), is_list(Results) ->
+-spec checked(term(), term(), term(), asked()) -> verdict().
+checked(Script, Steps, Results, Asked) when is_list(Steps), is_list(Results) ->
+    #{suites := Suites, clients := Clients, refused := Refused} = Asked,
+    Refusing = maps:get(Script, Refused, []),
     Members = members(Steps),
     Ways = power(Clients, Members),
     Runs = 2 * Suites * Ways,
     Mixed = 2 * Suites * (Ways - Clients),
-    Seen = [{kind(Result, Members, Clients), failure(Result)} || Result <- Results],
+    Kinds = [kind(Result, Members, Clients) || Result <- Results],
+    Ends = [ended(Result, Members, Refusing) || Result <- Results],
     Different = length(
         lists:usort([
             {Suite, Encrypted, Actors}
@@ -58,7 +98,7 @@ checked(Script, Steps, Results, Suites, Clients) when is_list(Steps), is_list(Re
             map_size(Actors) =:= Members
         ])
     ),
-    Both = length([mixed || {mixed, _} <- Seen]),
+    Both = length([mixed || mixed <- Kinds]),
     Counts = [
         io_lib:format(
             "~s: ~b runs, ~b of them different and ~b with both clients, not ~b, ~b and ~b",
@@ -69,12 +109,52 @@ checked(Script, Steps, Results, Suites, Clients) when is_list(Steps), is_list(Re
     #{
         runs => Runs,
         mixed => Mixed,
+        refused => length([refused || refused <- Ends]),
+        stopped => length([Result || Result <- Results, stopped(Result)]),
         failures => Counts ++
-            [named(Script, Failure) || {Kind, [Failure]} <- Seen, Kind =/= theirs],
-        notes => [named(Script, Failure) || {theirs, [Failure]} <- Seen]
+            [
+                named(Script, [theirs(Kind), Failure])
+             || {Kind, {failed, Failure}} <- lists:zip(Kinds, Ends)
+            ]
     };
-checked(Script, _, _, _, _) ->
-    #{runs => 0, mixed => 0, failures => [named(Script, "no list of runs")], notes => []}.
+checked(Script, _, _, _) ->
+    #{
+        runs => 0,
+        mixed => 0,
+        refused => 0,
+        stopped => 0,
+        failures => [named(Script, "no list of runs")]
+    }.
+
+theirs(theirs) -> "no member is fuin, ";
+theirs(_) -> "".
+
+%% How a run ended, held against how it should have.
+ended(Result, Members, Refusing) ->
+    case {due(Result, Members, Refusing), stopped(Result)} of
+        {[], false} ->
+            passed;
+        {[Step | _], true} when
+            map_get(~"failed_step", Result) =:= Step, map_get(~"error", Result) =:= ?REFUSAL
+        ->
+            refused;
+        {[_ | _], false} ->
+            {failed, [described(Result), "passed, and fuin refuses a part of it"]};
+        {_, true} ->
+            {failed, [described(Result), failure(Result)]}
+    end.
+
+%% The steps at which fuin does what it refuses to do, the first of them
+%% first. A run that does not name every member is held to passing.
+due(#{~"actors" := Actors}, Members, Refusing) when is_map(Actors), map_size(Actors) =:= Members ->
+    lists:sort([Step || {Actor, Step} <- Refusing, maps:get(Actor, Actors, none) =:= ~"fuin"]);
+due(_, _, _) ->
+    [].
+
+stopped(#{~"failed_step" := _}) -> true;
+stopped(#{~"error" := _}) -> true;
+stopped(#{}) -> false;
+stopped(_) -> true.
 
 named(Script, Failure) ->
     [shown(Script), ": ", Failure].
@@ -109,22 +189,21 @@ kind(#{~"actors" := Actors}, Members, Clients) when
 kind(_, _, _) ->
     ours.
 
+described(#{} = Result) ->
+    io_lib:format("suite ~s, encrypted handshake ~s, ~s", [
+        shown(maps:get(~"cipher_suite", Result, none)),
+        shown(maps:get(~"encrypt_flag", Result, none)),
+        actors(maps:get(~"actors", Result, none))
+    ]);
+described(_) ->
+    "".
+
 failure(#{~"failed_step" := Step} = Result) ->
-    [
-        io_lib:format("suite ~s, encrypted handshake ~s, ~sstep ~s: ~s", [
-            shown(maps:get(~"cipher_suite", Result, none)),
-            shown(maps:get(~"encrypt_flag", Result, none)),
-            actors(maps:get(~"actors", Result, none)),
-            shown(Step),
-            shown(maps:get(~"error", Result, none))
-        ])
-    ];
+    io_lib:format("step ~s: ~s", [shown(Step), shown(maps:get(~"error", Result, none))]);
 failure(#{~"error" := Error}) ->
-    [shown(Error)];
-failure(#{}) ->
-    [];
+    shown(Error);
 failure(_) ->
-    ["a run that is not an object"].
+    "a run that is not an object".
 
 actors(Actors) when is_map(Actors) ->
     [[shown(Actor), $=, shown(Client), $\s] || Actor := Client <- maps:iterator(Actors, ordered)];
