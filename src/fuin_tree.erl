@@ -88,7 +88,7 @@ member(#{nodes := Nodes}, Leaf) ->
         #{} -> {error, no_member}
     end.
 
--spec members(t()) -> [{Leaf :: non_neg_integer(), fuin_wire:leaf_node()}].
+-spec members(t()) -> [{Leaf :: fuin_wire:u32(), fuin_wire:leaf_node()}].
 members(#{leaves := Leaves, nodes := Nodes}) ->
     [
         {Leaf, Node}
@@ -140,7 +140,7 @@ hash(Suite, #{nodes := Nodes} = Tree, Index, Without) ->
             Leaf = Index div 2,
             Node =
                 case Nodes of
-                    #{Index := {leaf, Found}} -> present(Found, is_map_key(Leaf, Without));
+                    #{Index := {leaf, Found}} when not is_map_key(Leaf, Without) -> Found;
                     #{} -> undefined
                 end,
             fuin_suite:hash(Suite, fuin_encode:leaf_hash_input(Leaf, Node));
@@ -159,21 +159,18 @@ hash(Suite, #{nodes := Nodes} = Tree, Index, Without) ->
             fuin_suite:hash(Suite, fuin_encode:node_hash_input(Node, Left, Right))
     end.
 
-present(_, true) -> undefined;
-present(Leaf, false) -> Leaf.
-
 -doc """
 Puts a new member in the leftmost blank leaf, or in a new leaf if there is
 none, section 12.1.1. The parents above it list it as unmerged: they hold keys
 it was never sent.
 """.
--spec add(t(), fuin_wire:leaf_node()) -> {Leaf :: non_neg_integer(), t()}.
+-spec add(t(), fuin_wire:leaf_node()) -> {Leaf :: fuin_wire:u32(), t()}.
 add(#{leaves := Leaves, nodes := Nodes}, Node) ->
     {Leaf, Grown} = free(Leaves, Nodes),
     Above = fuin_tree_math:direct_path(2 * Leaf, Grown),
     {Leaf, #{leaves => Grown, nodes => unmerge(Above, Leaf, Nodes#{2 * Leaf => {leaf, Node}})}}.
 
--spec unmerge([fuin_tree_math:index()], non_neg_integer(), nodes()) -> nodes().
+-spec unmerge([fuin_tree_math:index()], fuin_wire:u32(), nodes()) -> nodes().
 unmerge([], _, Nodes) ->
     Nodes;
 unmerge([Index | Rest], Leaf, Nodes) ->
@@ -190,29 +187,33 @@ insert(Leaf, [Next | Rest]) when Next < Leaf -> [Next | insert(Leaf, Rest)];
 insert(Leaf, [Leaf | _] = Listed) -> Listed;
 insert(Leaf, Listed) -> [Leaf | Listed].
 
--spec free(pos_integer(), nodes()) -> {non_neg_integer(), pos_integer()}.
+-spec free(pos_integer(), nodes()) -> {fuin_wire:u32(), pos_integer()}.
 free(Leaves, Nodes) ->
     case [Leaf || Leaf <- lists:seq(0, Leaves - 1), not is_map_key(2 * Leaf, Nodes)] of
         [Leaf | _] -> {Leaf, Leaves};
         [] -> {Leaves, 2 * Leaves}
     end.
 
--doc "Replaces a member's leaf and blanks the parents above it, section 12.1.2.".
--spec update(t(), non_neg_integer(), fuin_wire:leaf_node()) -> t().
-update(#{nodes := Nodes} = Tree, Leaf, Node) when is_map_key(2 * Leaf, Nodes) ->
-    #{nodes := Blanked} = blank(Tree, Leaf),
+-doc """
+Replaces a member's leaf and blanks the parents above it, section 12.1.2.
+Fails for a leaf that is not a member.
+""".
+-spec update(t(), fuin_wire:u32(), fuin_wire:leaf_node()) -> t().
+update(#{leaves := Leaves, nodes := Nodes} = Tree, Leaf, Node) when is_map_key(2 * Leaf, Nodes) ->
+    Blanked = blank(Leaves, Nodes, Leaf),
     Tree#{nodes := Blanked#{2 * Leaf => {leaf, Node}}}.
 
 -doc """
 Blanks a member's leaf and the parents above it, then cuts the tree in half
-for as long as its right half has no member, section 12.1.3.
+for as long as its right half has no member, section 12.1.3. Fails for a leaf
+that is not a member.
 """.
--spec remove(t(), non_neg_integer()) -> t().
-remove(#{nodes := Nodes} = Tree, Leaf) when is_map_key(2 * Leaf, Nodes) ->
-    truncate(blank(Tree, Leaf)).
+-spec remove(t(), fuin_wire:u32()) -> t().
+remove(#{leaves := Leaves, nodes := Nodes} = Tree, Leaf) when is_map_key(2 * Leaf, Nodes) ->
+    truncate(Tree#{nodes := blank(Leaves, Nodes, Leaf)}).
 
-blank(#{leaves := Leaves, nodes := Nodes} = Tree, Leaf) ->
-    Tree#{nodes := maps:without([2 * Leaf | fuin_tree_math:direct_path(2 * Leaf, Leaves)], Nodes)}.
+blank(Leaves, Nodes, Leaf) ->
+    maps:without([2 * Leaf | fuin_tree_math:direct_path(2 * Leaf, Leaves)], Nodes).
 
 truncate(#{leaves := Leaves, nodes := Nodes} = Tree) when Leaves > 1 ->
     case [Index || Index := {leaf, _} <- Nodes, Index >= Leaves] of
@@ -235,8 +236,8 @@ member who joins:
   this place in the tree;
 - no two members share a signature key, and no two nodes share an encryption
   key;
-- every unmerged leaf of a parent is a member below it, and is also listed by
-  every parent in use between the two;
+- the unmerged leaves of a parent are in increasing order, each is a member
+  below it, and each is also listed by every parent in use between the two;
 - every parent in use is covered by a parent hash that a member signed.
 
 It does not check that a member's credential or capabilities suit the group.
@@ -247,7 +248,7 @@ validate(Suite, Tree, GroupId) ->
     maybe
         ok ?= signed(Suite, Tree, GroupId),
         ok ?= distinct(Tree),
-        ok ?= unmerged(Tree),
+        ok ?= listed(Tree),
         chained(Suite, Tree)
     end.
 
@@ -268,18 +269,21 @@ distinct(#{nodes := Nodes} = Tree) ->
 
 repeated(Keys) -> length(lists:usort(Keys)) =/= length(Keys).
 
-unmerged(#{leaves := Leaves, nodes := Nodes}) ->
+listed(#{leaves := Leaves, nodes := Nodes}) ->
     Bad = [
-        {Index, Leaf}
+        Index
      || Index := {parent, #{unmerged_leaves := Listed}} <- Nodes,
-        Leaf <- Listed,
-        not merged_above(Leaves, Nodes, Index, Leaf)
+        not increasing(Listed) orelse
+            [] =/= [Leaf || Leaf <- Listed, not listed(Leaves, Nodes, Index, Leaf)]
     ],
     passed(Bad, unmerged_leaves).
 
-%% A leaf is properly unmerged at a parent when it is a member below that
+increasing([First | [Second | _] = Rest]) -> First < Second andalso increasing(Rest);
+increasing(_) -> true.
+
+%% A leaf belongs in the list of a parent when it is a member below that
 %% parent and every parent in use between the two lists it too.
-merged_above(Leaves, Nodes, Parent, Leaf) ->
+listed(Leaves, Nodes, Parent, Leaf) ->
     below(2 * Leaf, Parent) andalso is_map_key(2 * Leaf, Nodes) andalso
         [] =:=
             [
@@ -304,7 +308,6 @@ passed([_ | _], Reason) -> {error, Reason}.
 %% Section 7.9.2. A parent is covered when a node below it, on one side,
 %% carries the parent hash of this parent taken over the other side, and that
 %% node is all that stands in for its side apart from the leaves added since.
-%% Those leaves are all in the resolution: `unmerged/1` has passed.
 covered(Suite, Tree, Parent) ->
     Left = fuin_tree_math:left(Parent),
     Right = fuin_tree_math:right(Parent),
@@ -315,13 +318,16 @@ linked(Suite, #{nodes := Nodes} = Tree, Parent, Child, Sibling) ->
     Resolution = resolve(Tree, Child),
     Since = [2 * Leaf || Leaf <- Unmerged, below(2 * Leaf, Child)],
     case Resolution -- Since of
-        [Index] -> same(carried(maps:get(Index, Nodes)), parent_hash(Suite, Tree, Node, Sibling));
-        _ -> false
+        [Index] ->
+            lists:sort(Resolution) =:= lists:sort([Index | Since]) andalso
+                same(carried(maps:get(Index, Nodes)), parent_hash(Suite, Tree, Node, Sibling));
+        _ ->
+            false
     end.
 
 parent_hash(Suite, Tree, Node, Sibling) ->
     #{encryption_key := Key, parent_hash := Above, unmerged_leaves := Unmerged} = Node,
-    Original = hash(Suite, Tree, Sibling, #{Leaf => [] || Leaf <- Unmerged}),
+    Original = hash(Suite, Tree, Sibling, maps:from_keys(Unmerged, true)),
     fuin_suite:hash(Suite, fuin_encode:parent_hash_input(Key, Above, Original)).
 
 carried({parent, #{parent_hash := Hash}}) -> Hash;

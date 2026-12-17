@@ -48,7 +48,7 @@ hashes(V) ->
     Suite = fuin_vectors:suite(V),
     Expected = [
         binary:decode_hex(Hex)
-     || Hex <- fuin_vectors:list(V, ~"tree_hashes"), is_binary(Hex)
+     || <<Hex/binary>> <:- fuin_vectors:list(V, ~"tree_hashes")
     ],
     ?assertEqual(
         Expected,
@@ -309,7 +309,7 @@ remove_test_() ->
 
 %% Suite 1 from the validation vectors: 2 is eight members with every parent
 %% in use, 12 has a leaf that is unmerged at one parent, 13 is the tree of
-%% figure 20 in the RFC.
+%% figure 21 in the RFC.
 sample(Number) ->
     V = pick(Number + 1, fuin_vectors:load("tree-validation")),
     1 = fuin_vectors:int(V, ~"cipher_suite"),
@@ -362,9 +362,9 @@ signature_test_() ->
         )
     ].
 
-keys(Suite, EncryptionKey) ->
+keys(Suite, Name) ->
     {<<Public/binary>>, <<Private/binary>>} = crypto:generate_key(eddsa, ed25519),
-    Leaf = (leaf(EncryptionKey))#{signature_key := Public},
+    Leaf = (leaf(Name))#{signature_key := Public},
     {Private, fuin_leaf_node:sign(Suite, Private, Leaf, {~"group", 0})}.
 
 duplicate_test_() ->
@@ -378,7 +378,7 @@ duplicate_test_() ->
             Suite, PrivateA, Leaf#{signature_key := maps:get(signature_key, A)}, {~"group", 1}
         )
     end,
-    Shared = (fuin_leaf_node:sign(Suite, PrivateA, B, {~"group", 1}))#{},
+    Shared = fuin_leaf_node:sign(Suite, PrivateA, B, {~"group", 1}),
     {Nodes, GroupId} = sample(2),
     {leaf, #{encryption_key := Taken}} = hd(Nodes),
     [
@@ -447,6 +447,18 @@ unmerged_test_() ->
         ?_assertEqual(
             {error, unmerged_leaves},
             checked(changed(Figure, 11, #{unmerged_leaves => []}), FigureId)
+        ),
+        ?_assertEqual(
+            {error, unmerged_leaves},
+            checked(changed(Figure, 7, #{unmerged_leaves => [5, 5]}), FigureId)
+        ),
+        ?_assertEqual(
+            {error, unmerged_leaves},
+            checked(changed(Added, 11, #{unmerged_leaves => [7, 6]}), AddedId)
+        ),
+        ?_assertEqual(
+            {error, unmerged_leaves},
+            checked(changed(Added, 11, #{unmerged_leaves => [6, 7, 7]}), AddedId)
         ),
         ?_assertEqual(
             {error, parent_hash},

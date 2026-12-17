@@ -34,7 +34,15 @@ signed_test_() ->
             {Private, Leaf} = leaf(Suite, Source),
             Signed = fuin_leaf_node:sign(Suite, Private, Leaf, {~"group", 3}),
             [
-                ?_assertEqual(Signed, Signed#{signature := maps:get(signature, Signed)}),
+                ?_assert(
+                    fuin_leaf_node:verify(
+                        Suite,
+                        fuin_leaf_node:sign(
+                            Suite, Private, Leaf#{signature := ~"junk"}, {~"group", 3}
+                        ),
+                        {~"group", 3}
+                    )
+                ),
                 ?_assertEqual(maps:without([signature], Leaf), maps:without([signature], Signed)),
                 ?_assert(fuin_leaf_node:verify(Suite, Signed, {~"group", 3})),
                 ?_assertNot(fuin_leaf_node:verify(Suite, Leaf, {~"group", 3})),
@@ -60,4 +68,8 @@ unbound_test() ->
     ?assert(fuin_leaf_node:verify(Suite, Signed, none)),
     ?assert(fuin_leaf_node:verify(Suite, Signed, {~"group", 0})),
     {_, Update} = leaf(Suite, update),
-    ?assertError(function_clause, fuin_leaf_node:verify(Suite, Update#{signature := ~"s"}, none)).
+    ?assertNot(fuin_leaf_node:verify(Suite, Update#{signature := ~"s"}, none)),
+    {CommitKey, Commit} = leaf(Suite, {commit, ~"parent hash"}),
+    Bound = fuin_leaf_node:sign(Suite, CommitKey, Commit, {~"group", 0}),
+    ?assert(fuin_leaf_node:verify(Suite, Bound, {~"group", 0})),
+    ?assertNot(fuin_leaf_node:verify(Suite, Bound, none)).

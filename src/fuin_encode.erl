@@ -280,12 +280,11 @@ leaf_node(#{signature := Signature} = Leaf) ->
 -doc """
 LeafNodeTBS, what the signature of a leaf node covers. A leaf that was made
 for a group, by an update or a commit, is bound to the group and to its place
-in the tree. A leaf from a key package is not, and `Member` is ignored.
+in the tree. A leaf from a key package is not, and the binding is ignored.
 """.
--spec leaf_node_tbs(fuin_wire:leaf_node(), {GroupId :: binary(), Leaf :: fuin_wire:u32()} | none) ->
-    binary().
-leaf_node_tbs(#{source := Source} = Leaf, Member) ->
-    <<(leaf_fields(Leaf))/binary, (bound(Source, Member))/binary>>.
+-spec leaf_node_tbs(fuin_wire:leaf_node(), fuin_leaf_node:binding()) -> binary().
+leaf_node_tbs(#{source := Source} = Leaf, Binding) ->
+    <<(leaf_fields(Leaf))/binary, (bound(Source, Binding))/binary>>.
 
 bound({key_package, _, _}, _) ->
     <<>>;

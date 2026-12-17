@@ -9,21 +9,30 @@ tree. A leaf in a key package is signed on its own.
 
 -export([sign/4, verify/3]).
 
--export_type([member/0]).
+-export_type([binding/0]).
 
--type member() :: {GroupId :: binary(), Leaf :: fuin_wire:u32()} | none.
+-doc "The group and the leaf index a leaf is signed for, or `none` for a leaf in a key package.".
+-type binding() :: {GroupId :: binary(), Leaf :: fuin_wire:u32()} | none.
 
 -doc "Sets the signature. The one the leaf came with is ignored.".
--spec sign(fuin_suite:t(), binary(), fuin_wire:leaf_node(), member()) -> fuin_wire:leaf_node().
-sign(Suite, SignatureKey, Leaf, Member) ->
+-spec sign(fuin_suite:t(), binary(), fuin_wire:leaf_node(), binding()) -> fuin_wire:leaf_node().
+sign(Suite, SignatureKey, Leaf, Binding) ->
     Leaf#{
         signature := fuin_crypto:sign_with_label(
-            Suite, SignatureKey, ~"LeafNodeTBS", fuin_encode:leaf_node_tbs(Leaf, Member)
+            Suite, SignatureKey, ~"LeafNodeTBS", fuin_encode:leaf_node_tbs(Leaf, Binding)
         )
     }.
 
--spec verify(fuin_suite:t(), fuin_wire:leaf_node(), member()) -> boolean().
-verify(Suite, #{signature_key := PublicKey, signature := Signature} = Leaf, Member) ->
+-doc """
+A leaf from an update or a commit is never valid without a group and a leaf
+index to check it against.
+""".
+-spec verify(fuin_suite:t(), fuin_wire:leaf_node(), binding()) -> boolean().
+verify(_, #{source := update}, none) ->
+    false;
+verify(_, #{source := {commit, _}}, none) ->
+    false;
+verify(Suite, #{signature_key := PublicKey, signature := Signature} = Leaf, Binding) ->
     fuin_crypto:verify_with_label(
-        Suite, PublicKey, ~"LeafNodeTBS", fuin_encode:leaf_node_tbs(Leaf, Member), Signature
+        Suite, PublicKey, ~"LeafNodeTBS", fuin_encode:leaf_node_tbs(Leaf, Binding), Signature
     ).
