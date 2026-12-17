@@ -24,6 +24,8 @@ server_test_() ->
         ?_assertEqual({error, unknown_id}, fuin_harness_server:call(state_auth, #{state_id => 9})),
         ?_assertEqual({error, unknown_call}, gen_server:call(fuin_harness_server, anything)),
         ?_assertEqual({crash, ~"error in fuin_harness_mls:done/3"}, crashed()),
+        ?_assertEqual({messages, []}, waiting()),
+        ?_assertEqual({ok, items}, fuin_harness_server:code_change(old, items, extra)),
         ?_assert(is_process_alive(whereis(fuin_harness_server)))
     ]}.
 
@@ -52,6 +54,14 @@ client_test_() ->
             fuin_harness_client:external_join(ctx:new(), #{})
         )
     ]}.
+
+waiting() ->
+    Pid = whereis(fuin_harness_server),
+    ok = sys:suspend(Pid),
+    Pid ! secret,
+    Messages = erlang:process_info(Pid, messages),
+    ok = sys:resume(Pid),
+    Messages.
 
 crashed() ->
     fuin_harness_server:call(create_group, #{}).

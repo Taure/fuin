@@ -5,12 +5,13 @@ two calls on one group cannot both send from it.
 
 The state is all secrets. `format_status/1` keeps it out of a status report,
 but not out of a stack trace, so no callback here may fail with the state as
-an argument: each has a clause for anything.
+an argument: each has a clause for anything. The process is `sensitive`, so
+a crash report does not print the calls that wait in its queue.
 """.
 -behaviour(gen_server).
 
 -export([start_link/0, call/2]).
--export([init/1, handle_call/3, handle_cast/2, format_status/1]).
+-export([init/1, handle_call/3, handle_cast/2, code_change/3, format_status/1]).
 
 -define(TIMEOUT, 110000).
 
@@ -33,6 +34,7 @@ call(Name, Request) ->
     end.
 
 init([]) ->
+    process_flag(sensitive, true),
     {ok, fuin_harness_mls:new()}.
 
 handle_call({Name, Request}, _From, Items) ->
@@ -43,6 +45,9 @@ handle_call(_, _From, Items) ->
 
 handle_cast(_Message, Items) ->
     {noreply, Items}.
+
+code_change(_Old, Items, _Extra) ->
+    {ok, Items}.
 
 format_status(Status) ->
     maps:map(fun hidden/2, Status).
