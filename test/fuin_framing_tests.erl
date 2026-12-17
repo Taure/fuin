@@ -417,6 +417,42 @@ wire_format_test() ->
     {Encrypted, _} = private(Group, Public#{wire_format := private_message}, 0),
     ?assertEqual({error, signature}, opened(Group, Encrypted)).
 
+%% Signed content made by hand does not get past the wrapping either.
+unsigned_test_() ->
+    #group{suite = Suite, membership = Key, context = Context} = group(),
+    Auth = #{signature => ~"signature", confirmation_tag => undefined},
+    [
+        ?_assertError(
+            badarg,
+            fuin_framing:public(
+                Suite,
+                Key,
+                #{wire_format => public_message, content => framed(Sender, Body), auth => Auth},
+                Context
+            )
+        )
+     || {Sender, Body} <- [
+            {{member, 1}, {application, ~"hi"}},
+            {{external, 0}, {proposal, {update, leaf()}}},
+            {new_member_proposal, {proposal, {remove, 0}}}
+        ]
+    ] ++
+        [
+            ?_assertMatch(
+                #{membership_tag := undefined},
+                fuin_framing:public(
+                    Suite,
+                    Key,
+                    #{
+                        wire_format => public_message,
+                        content => framed({external, 0}, {proposal, {remove, 0}}),
+                        auth => Auth
+                    },
+                    Context
+                )
+            )
+        ].
+
 unconfirmed_test() ->
     Group =
         #group{suite = Suite, sig_private = Private, membership = Key, context = Context} =
