@@ -116,6 +116,8 @@ commit(Dir, Group, Name, Opts) ->
 
 refused(Dir, Group, Now, Id) when Id =:= 2; Id =:= 5; Id =:= 7 ->
     {key_package, Compressed} = message(Dir, "a0_compressed_kp"),
+    #{leaf_node := #{signature_key := <<Form, _/binary>>}} = Compressed,
+    true = Form =:= 2 orelse Form =:= 3,
     case fuin_group:commit(Group, #{proposals => [{add, Compressed}], now => Now}) of
         {error, signature} -> ok("key package with a compressed signature key refused");
         Other -> error({compressed_key, element(1, Other)})

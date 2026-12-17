@@ -63,11 +63,11 @@ for id in "${suites[@]}"; do
     docker volume create "$tag" >/dev/null
     docker run --rm -v "$tag":/x "$node_image" chown "$user" /x
 
-    timeout 300 docker run --name "$tag-ts-mls" "${sandbox[@]}" "$node_image" \
+    timeout -k 10 300 docker run --name "$tag-ts-mls" "${sandbox[@]}" "$node_image" \
         node interop.mjs "$name" /x >"$logs/ts-mls.log" 2>&1 &
     theirs=$!
     ours=0
-    timeout 300 docker run --name "$tag-fuin" "${sandbox[@]}" \
+    timeout -k 10 300 docker run --name "$tag-fuin" "${sandbox[@]}" \
         -e ERL_LIBS=/lib -e HOME=/tmp \
         -v "$root/_build/default/lib/fuin/ebin":/lib/fuin/ebin:ro "$erlang_image" \
         escript interop.escript "$id" /x >"$logs/fuin.log" 2>&1 || ours=$?
@@ -78,7 +78,9 @@ for id in "${suites[@]}"; do
         echo "suite $id $name: ok"
     else
         echo "suite $id $name: FAILED (fuin $ours, ts-mls $other)"
-        cat "$logs/fuin.log" "$logs/ts-mls.log"
+        # Package output is not to be trusted with the terminal or with
+        # workflow commands, which start a line.
+        LC_ALL=C sed -e 's/[^[:print:]\t]/?/g' -e 's/^/  | /' "$logs/fuin.log" "$logs/ts-mls.log"
         failed=1
     fi
 done
