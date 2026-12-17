@@ -7,6 +7,17 @@ RUN go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.33.0 \
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY upstream/interop interop
+# Two faults in how the runner pairs clients when it has more than one: it
+# loses pairings for four members or more, and it looks a client up by its
+# place among those that support the suite. Each line must be there to fix.
+RUN sed -i \
+        -e 's/out = append(out, append(tuple, v))/out = append(out, append(append([]int(nil), tuple...), v))/' \
+        -e 's/p\.clients\[combo\[i\]\]/p.clients[clients[combo[i]]]/' \
+        interop/test-runner/main.go \
+    && grep -qF 'append(append([]int(nil), tuple...), v)' interop/test-runner/main.go \
+    && grep -qF 'p.clients[clients[combo[i]]]' interop/test-runner/main.go \
+    && ! grep -qF 'append(tuple, v))' interop/test-runner/main.go \
+    && ! grep -qF 'p.clients[combo[i]]' interop/test-runner/main.go
 RUN protoc --go_out=interop/proto --go_opt=paths=source_relative \
         --go-grpc_out=interop/proto --go-grpc_opt=paths=source_relative \
         -I interop/proto mls_client.proto

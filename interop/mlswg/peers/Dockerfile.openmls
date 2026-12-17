@@ -1,0 +1,17 @@
+FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git protobuf-compiler \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /openmls
+RUN git init -q . \
+    && git fetch -q --depth 1 https://github.com/openmls/openmls.git 3f6a474809d0d79824c14e15454eca4f71c726ee \
+    && git checkout -q FETCH_HEAD
+RUN cargo fetch --locked
+RUN --network=none cargo build --frozen --release -p interop_client
+
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+COPY --from=build /openmls/target/release/interop_client /interop_client
+USER 65534:65534
+ENTRYPOINT ["/interop_client", "--port", "50051"]

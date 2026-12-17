@@ -45,7 +45,7 @@ jobs:
   mlswg:
     name: mlswg harness
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -55,6 +55,8 @@ jobs:
           version-file: .tool-versions
           version-type: strict
       - run: interop/mlswg/run.sh
+      - run: interop/mlswg/run.sh openmls
+        if: ${{ !cancelled() }}
       - run: rebar3 eunit
         if: ${{ !cancelled() }}
         working-directory: interop/mlswg

@@ -7,15 +7,19 @@ This directory holds the service for fuin and a script that runs the
 scenarios against it. See [ADR 0004](../../docs/adr/0004-interop-harness.md).
 
 ```sh
-interop/mlswg/run.sh
+interop/mlswg/run.sh            # fuin against itself, all seven suites
+interop/mlswg/run.sh openmls    # fuin against OpenMLS, suites 1 to 3
 ```
 
 It needs Docker. The results of each scenario file are in `run/`.
 
 ## What runs
 
-Every scenario runs on all seven cipher suites, once with the handshake as
-PublicMessage and once as PrivateMessage.
+Every scenario runs once with the handshake as PublicMessage and once as
+PrivateMessage. Against itself, on all seven cipher suites. Against
+[OpenMLS](https://github.com/openmls/openmls), on the three suites its
+interop client has, with the members of each scenario handed to the two
+clients in every way: 2208 runs, 2028 of them with both in the group.
 
 - `welcome_join`: joining from a Welcome, with and without an update path,
   with an external PSK, and with the ratchet tree sent beside the Welcome.
@@ -31,30 +35,37 @@ PublicMessage and once as PrivateMessage.
 
 - `commit/all_together_alice_proposes` and `commit/all_together_bob_proposes`
   name a resumption PSK of an epoch from before a member came in. fuin does
-  not propose one: see ADR 0003. The run prints both names.
+  not propose one and refuses a commit that names one: see ADR 0003. OpenMLS
+  sends it, so here the two do not interoperate. The run prints both names.
 - `branch`, `external_join`, `external_proposals`, `reinit` and `deep_random`
   need external commits, ReInit, branching or proposals from outside the
   group. fuin refuses those and the client answers them as unimplemented.
 
 ## What it does not show
 
-This is fuin against itself. Every member of every group is fuin, so it
-checks the client and not interop. Another implementation on the other end is
-the next step, and stage 9 of ADR 0001 is open until then.
+Suites 4 to 7 through the harness against another implementation: OpenMLS's
+client has suites 1 to 3. A run in which no member is fuin is OpenMLS against
+itself. A failure there is printed as not fuin's, and fails the run all the
+same.
 
 ## Containment
 
-The runner is the working group's Go code and its dependencies.
+The runner is the working group's Go code and its dependencies, and OpenMLS
+is Rust code and its own.
 
 - `fetch.sh` takes the runner, the protobuf file and the scenarios at a pinned
   commit and checks each file against a hash. None of it is in this
   repository, which carries no licence for it.
 - The runner is built in a container. Its Go modules are checked against
-  `go.sum`.
-- It runs with a read-only root, no capabilities, limits on memory and
-  processes, and a network that holds the fuin container and has no way out.
+  `go.sum`. Two faults in how it pairs clients are fixed there, see ADR 0004.
+- OpenMLS is built in a container from the commit `peers/Dockerfile.openmls`
+  names. Its crates are fetched against `Cargo.lock` and compiled with no
+  network, since compiling runs their code.
+- Each runs with a read-only root, no capabilities, limits on memory and
+  processes, and a network that holds the containers of the run and has no
+  way out.
 - The host gives it the scenarios read-only. It reads what the runner prints,
-  up to 64 MB, as JSON. On a failure it shows the logs of both containers
+  up to 64 MB, as JSON. On a failure it shows the logs of the containers
   with everything but printable ASCII taken out. It reads no file a container
   can write.
 - The images are pinned by digest.

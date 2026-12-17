@@ -6,7 +6,7 @@
 
 %% Scenarios of the working group that are left out, and why.
 skipped() ->
-    Before = "proposes a resumption PSK of an epoch from before a member came in",
+    Before = "names a resumption PSK of an epoch from before a member came in, ADR 0003",
     [
         {"commit", ~"all_together_alice_proposes", Before},
         {"commit", ~"all_together_bob_proposes", Before}
@@ -22,24 +22,31 @@ main(["configs", From, To]) ->
      || {File, Script, Why} <- skipped()
     ],
     ok;
-main(["check", Config, Result, Count]) ->
-    Scripts = scripts(Config),
-    true = map_size(Scripts) > 0,
-    Results = scripts(Result),
-    Expected = list_to_integer(Count),
-    Failures = [
-        {Script, Failure}
-     || Script <- lists:sort(maps:keys(Scripts)),
-        Failure <- failures(maps:get(Script, Results, []), Expected)
-    ],
-    [io:format("  ~s: ~s~n", [Script, Failure]) || {Script, Failure} <- Failures],
+main(["check", Config, Result, Suites, Clients]) ->
+    true = code:add_patha(
+        filename:join([
+            filename:dirname(escript:script_name()),
+            "_build",
+            "default",
+            "lib",
+            "fuin_harness",
+            "ebin"
+        ])
+    ),
+    #{runs := Runs, mixed := Mixed, failures := Failures, notes := Notes} = fuin_harness_runs:check(
+        scripts(Config), results(Result), list_to_integer(Suites), list_to_integer(Clients)
+    ),
+    [io:format("  ~s~n", [Failure]) || Failure <- Failures],
+    [io:format("  not fuin: ~s~n", [Note]) || Note <- Notes],
     case Failures of
-        [] -> io:format("~b scenarios, ~b runs each~n", [map_size(Scripts), Expected]);
+        [] -> io:format("~b runs, ~b of them with both clients~n", [Runs, Mixed]);
         _ -> halt(1)
     end;
 main(_) ->
     io:format(
-        standard_error, "scenarios.escript configs From To | check Config Result Count~n", []
+        standard_error,
+        "scenarios.escript configs From To | check Config Result Suites Clients~n",
+        []
     ),
     halt(2).
 
@@ -58,38 +65,9 @@ scripts(Path) ->
     true = is_map(Scripts),
     Scripts.
 
-failures(Results, Expected) when is_list(Results), length(Results) =:= Expected ->
-    [Failure || Result <- Results, Failure <- failure(Result)];
-failures(Results, Expected) when is_list(Results) ->
-    [io_lib:format("~b runs, not ~b", [length(Results), Expected])];
-failures(_, _) ->
-    ["no list of runs"].
-
-failure(#{~"failed_step" := Step} = Result) ->
-    [
-        io_lib:format("suite ~s, encrypted handshake ~s, step ~s: ~s", [
-            shown(maps:get(~"cipher_suite", Result, ~"?")),
-            shown(maps:get(~"encrypt_flag", Result, ~"?")),
-            shown(Step),
-            shown(maps:get(~"error", Result, ~"?"))
-        ])
-    ];
-failure(#{~"error" := Error}) ->
-    [io_lib:format("~s", [shown(Error)])];
-failure(#{}) ->
-    [];
-failure(_) ->
-    ["a run that is not an object"].
-
-shown(Value) when is_integer(Value) -> integer_to_list(Value);
-shown(true) ->
-    "true";
-shown(false) ->
-    "false";
-shown(Value) when is_binary(Value) ->
-    [printable(Byte) || <<Byte>> <= binary:part(Value, 0, min(200, byte_size(Value)))];
-shown(_) ->
-    "?".
-
-printable(Byte) when Byte >= 32, Byte < 127 -> Byte;
-printable(_) -> $?.
+results(Path) ->
+    try
+        scripts(Path)
+    catch
+        _:_ -> none
+    end.
