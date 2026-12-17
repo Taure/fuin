@@ -1,0 +1,74 @@
+# ADR 0007: X.509 credentials are carried, not opened
+
+Date: 2026-12-17
+
+## Status
+
+Proposed. Takes the X.509 credential out of point 3 of
+[ADR 0003](0003-group-scope.md). Point 4 of that ADR stands, and this builds
+on it.
+
+## Context
+
+RFC 9420 section 5.3 has two kinds of credential. A basic one is a name. An
+X.509 one is a chain of certificates, the member's own first, and the public
+key of that first certificate is the signature key of the member's leaf.
+
+Section 5.3.1 gives the judging of a credential to the application: that what
+it names is bound to the signature key, and that it names whom the
+application expects. ADR 0003 says the same of a basic credential and refused
+the other kind. A deployment that names its members by certificate could not
+use fuin, and a fuin member could not be in a group with one that does.
+
+To read a public key out of a certificate takes an ASN.1 decoder. `crypto`
+has none. `public_key` has one, and is OTP, but this library takes `crypto`
+and nothing else. A decoder of our own is code of the kind this library does
+not write.
+
+## Decision
+
+1. **A leaf may hold an X.509 credential.** A chain of at least one
+   certificate, none of them empty. Nothing else about it is looked at.
+2. **The library opens no certificate.** Whether the chain holds, whether a
+   certificate has run out or been revoked, whom it names, and whether the
+   first one holds the signature key of the leaf: all of it is the caller's,
+   as the tie between a name and a key is the caller's for a basic
+   credential. `members/1` and `entering/1` hand over the leaf nodes. The
+   README shows the check of the key with `public_key`, and a test runs that
+   code for the five signature schemes.
+3. **Every member lists the credential type of every member.** Section 7.3,
+   held wherever a leaf comes in or changes: a Welcome, a GroupInfo, an Add,
+   an Update, the leaf of a path, a commit from outside. The reason is
+   `credential`. With one type this held by itself.
+4. **A client says which types it can judge.** `fuin_key_package:new/4` is as
+   it was: a basic credential, and a leaf that lists basic and nothing else.
+   `new/5` takes the credential whole and the types to list. A caller that
+   never lists X.509 never has a member with a certificate in its group:
+   point 3 refuses the Add, on every side. To list a type is to say the
+   caller judges it.
+5. **A credential stays through an Update and a commit made here.** A member
+   with a new certificate comes in again in place of its own leaf,
+   [ADR 0006](0006-external-commits.md). An Update or a path from someone
+   else that changes a credential is taken if point 3 holds, and the caller
+   looks at `members/1` after every commit, as before.
+
+## Consequences
+
+A caller that lists X.509 and does not check the key of the first certificate
+takes any chain from anyone: whoever holds a signature key can show the
+certificates of someone else. That is the same failure as a basic name taken
+on trust, and it looks like more than it is. The docs say so where the option
+is.
+
+Nothing here is checked against another implementation. The working group's
+vectors and its interop harness hold no X.509 credential, so the wire form is
+held by the round trip tests alone. The first exchange with another
+implementation is where to find out.
+
+A new certificate costs a commit from outside. An Update that brings a new
+credential can be added to `propose/3` and `commit/2` without changing the
+state.
+
+A credential of any other type is still not decoded.
+
+Proposals from outside the group, ReInit and branching are refused as before.
