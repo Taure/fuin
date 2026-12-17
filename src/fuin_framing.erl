@@ -2,28 +2,53 @@
 -moduledoc """
 Message protection, RFC 9420 section 6.
 
-A message is a `t:fuin_wire:framed_content/0` with a signature. It travels as
-a PublicMessage, which adds a membership tag, or as a PrivateMessage, which
-encrypts the content under a key from the secret tree and the sender under a
-key from the sender data secret.
+`sign/5` turns content into signed content for one wire format. It then
+travels as a PublicMessage, which adds a membership tag, or as a
+PrivateMessage, which encrypts the content under a key from the secret tree
+and the sender under a key from the sender data secret. Receiving gives the
+signed content back, which is also what the transcript hash takes.
 
-Receiving checks everything before it hands content back. A PrivateMessage is
-opened in two steps because the sender is only known once the sender data is
-decrypted: `sender_data/3` says who sent it, the caller looks that member's
-signature key up, and `open_private/6` decrypts and verifies. The secret tree
-that comes back has moved only if the message was authentic.
+A PrivateMessage is opened in two steps because the sender is only known once
+the sender data is decrypted: `open_sender/3` says who sent it, the caller
+looks that member's signature key up, and `open_private/6` decrypts and
+verifies. The secret tree that comes back has moved only if the message was
+authentic.
 
-The confirmation tag of a commit is not checked here. It belongs to the next
-epoch, which the receiver has not computed yet.
+Checked on receipt: the group and epoch against the group context, who may
+send what, the membership tag, the signature, and for a PrivateMessage the
+padding.
+
+Left to the caller:
+
+- that the leaf of a sender is a member, and which key belongs to a sender;
+- which proposals the group lets an external sender make;
+- the confirmation tag of a commit, which belongs to the next epoch;
+- duplicates. Within an epoch a PublicMessage can be delivered twice, and a
+  member can encrypt another member's signed content again under a fresh
+  generation. Both pass every check here.
+
+A secret tree has one owner. Two copies that both send give the same key and
+nonce, and then only the four random bytes of the reuse guard stand between
+the two messages.
 """.
 
--export([sign/5, public/5, check_public/5, private/6, sender_data/3, open_private/6]).
+-export([sign/5, public/4, check_public/5, private/5, open_sender/3, open_private/6]).
 
--define(TAG, 16).
+-export_type([reason/0]).
+
+-type reason() :: application | sender | epoch | membership_tag | signature.
+
+-define(PADDING, 16#FFFF).
 
 -doc """
-The signature over a message that will travel in the given wire format. It
-covers the group context when the sender is a member or joins by this commit.
+Signs content that will travel in the given wire format. The signature covers
+the group context when the sender is a member or joins by this commit.
+
+A commit comes back without its confirmation tag. Set it before the commit is
+sent.
+
+Fails with `badarg` for content that may not travel that way, or that names
+another group or epoch than the context.
 """.
 -spec sign(
     fuin_suite:t(),
@@ -31,11 +56,25 @@ covers the group context when the sender is a member or joins by this commit.
     fuin_wire:wire_format(),
     fuin_wire:framed_content(),
     fuin_wire:group_context()
-) -> binary().
+) -> fuin_wire:authenticated_content().
 sign(Suite, SignatureKey, Wire, Content, Context) ->
-    fuin_crypto:sign_with_label(
-        Suite, SignatureKey, ~"FramedContentTBS", fuin_encode:content_tbs(Wire, Content, Context)
-    ).
+    try
+        ok = allowed(Wire, Content),
+        ok = current(Content, Context),
+        Signature = fuin_crypto:sign_with_label(
+            Suite,
+            SignatureKey,
+            ~"FramedContentTBS",
+            fuin_encode:content_tbs(Wire, Content, Context)
+        ),
+        #{
+            wire_format => Wire,
+            content => Content,
+            auth => #{signature => Signature, confirmation_tag => undefined}
+        }
+    catch
+        error:_ -> error(badarg)
+    end.
 
 verified(Suite, PublicKey, Wire, Content, Context, #{signature := Signature}) ->
     fuin_crypto:verify_with_label(
@@ -46,84 +85,113 @@ verified(Suite, PublicKey, Wire, Content, Context, #{signature := Signature}) ->
         Signature
     ).
 
+%% Section 6: application data is always encrypted, and only a member can
+%% encrypt. Sections 6.1 and 12.1.8: someone outside the group proposes, a new
+%% member proposes only its own addition or commits, and an external sender
+%% never proposes an update or an external init.
+allowed(public_message, #{content := {application, _}}) ->
+    {error, application};
+allowed(_, #{sender := {member, _}, content := _}) ->
+    ok;
+allowed(public_message, #{sender := {external, _}, content := {proposal, {Type, _}}}) when
+    Type =/= update, Type =/= external_init
+->
+    ok;
+allowed(public_message, #{sender := new_member_proposal, content := {proposal, {add, _}}}) ->
+    ok;
+allowed(public_message, #{sender := new_member_commit, content := {commit, _}}) ->
+    ok;
+allowed(_, #{sender := _, content := _}) ->
+    {error, sender}.
+
+%% Someone outside the group does not sign the group context, so the group and
+%% epoch named in the message are all that bind it to this group and epoch.
+current(#{group_id := GroupId, epoch := Epoch}, #{group_id := GroupId, epoch := Epoch}) -> ok;
+current(#{group_id := _, epoch := _}, #{group_id := _, epoch := _}) -> {error, epoch}.
+
 -doc """
 Wraps signed content as a PublicMessage. A member's message gets a membership
-tag. Application data never travels this way.
+tag. Fails with `badarg` for content signed for the other wire format, and for
+a commit without its confirmation tag.
 """.
 -spec public(
-    fuin_suite:t(),
-    binary(),
-    fuin_wire:framed_content(),
-    fuin_wire:auth(),
-    fuin_wire:group_context()
-) -> {ok, fuin_wire:public_message()} | {error, application}.
-public(Suite, MembershipKey, Content, Auth, Context) ->
-    case Content of
-        #{content := {application, _}} ->
-            {error, application};
-        #{sender := {member, _}} ->
-            Tag = fuin_suite:mac(Suite, MembershipKey, tagged(Content, Auth, Context)),
-            {ok, #{content => Content, auth => Auth, membership_tag => Tag}};
-        #{sender := _} ->
-            {ok, #{content => Content, auth => Auth, membership_tag => undefined}}
+    fuin_suite:t(), binary(), fuin_wire:authenticated_content(), fuin_wire:group_context()
+) -> fuin_wire:public_message().
+public(Suite, MembershipKey, Signed, Context) ->
+    try
+        #{wire_format := public_message, content := Content, auth := Auth} = Signed,
+        ok = allowed(public_message, Content),
+        ok = current(Content, Context),
+        Tagged = fuin_encode:content_tbm(Content, Auth, Context),
+        Tag =
+            case Content of
+                #{sender := {member, _}} -> fuin_suite:mac(Suite, MembershipKey, Tagged);
+                #{sender := _} -> undefined
+            end,
+        #{content => Content, auth => Auth, membership_tag => Tag}
+    catch
+        error:_ -> error(badarg)
     end.
 
 -doc """
-Checks a received PublicMessage: no application data, the membership tag of a
-member, and the signature under the key the caller found for the sender.
+Checks a received PublicMessage under the key the caller found for its sender,
+and gives the signed content back.
 """.
 -spec check_public(
     fuin_suite:t(), binary(), binary(), fuin_wire:public_message(), fuin_wire:group_context()
-) -> ok | {error, application | membership_tag | signature}.
+) -> {ok, fuin_wire:authenticated_content()} | {error, reason()}.
 check_public(Suite, MembershipKey, PublicKey, Message, Context) ->
-    #{content := Content, auth := Auth, membership_tag := Tag} = Message,
-    maybe
-        ok ?= allowed(Content),
-        ok ?= member(Suite, MembershipKey, Content, Auth, Context, Tag),
-        true ?= verified(Suite, PublicKey, public_message, Content, Context, Auth),
-        ok
-    else
-        false -> {error, signature};
-        {error, Reason} -> {error, Reason}
+    try
+        #{content := Content, auth := Auth, membership_tag := Tag} = Message,
+        maybe
+            ok ?= allowed(public_message, Content),
+            ok ?= current(Content, Context),
+            ok ?= membership(Suite, MembershipKey, Content, Auth, Context, Tag),
+            true ?= verified(Suite, PublicKey, public_message, Content, Context, Auth),
+            {ok, #{wire_format => public_message, content => Content, auth => Auth}}
+        else
+            false -> {error, signature};
+            {error, Reason} -> {error, Reason}
+        end
+    catch
+        error:_ -> error(badarg)
     end.
 
-allowed(#{content := {application, _}}) -> {error, application};
-allowed(#{content := _}) -> ok.
-
-member(Suite, MembershipKey, #{sender := Sender} = Content, Auth, Context, Tag) ->
-    case Sender of
-        {member, _} when is_binary(Tag) ->
-            Tagged = tagged(Content, Auth, Context),
+membership(Suite, MembershipKey, #{sender := Sender} = Content, Auth, Context, Tag) ->
+    case {Sender, Tag} of
+        {{member, _}, <<_/binary>>} ->
+            Tagged = fuin_encode:content_tbm(Content, Auth, Context),
             case fuin_suite:check_mac(Suite, MembershipKey, Tagged, Tag) of
                 true -> ok;
                 false -> {error, membership_tag}
             end;
-        {member, _} ->
+        {{member, _}, _} ->
             {error, membership_tag};
-        _ ->
-            ok
+        {_, undefined} ->
+            ok;
+        {_, _} ->
+            {error, membership_tag}
     end.
-
-tagged(#{content := Body} = Content, Auth, Context) ->
-    <<
-        (fuin_encode:content_tbs(public_message, Content, Context))/binary,
-        (fuin_encode:auth(Body, Auth))/binary
-    >>.
 
 -doc """
 Encrypts signed content from a member as a PrivateMessage, with `Padding` zero
-bytes after it. Store the tree that comes back before the message leaves.
+bytes after it, at most 65535. Store the tree that comes back before the
+message leaves.
+
+Fails with `badarg` for content signed for the other wire format, for a sender
+that is not a leaf of the tree, and for a commit without its confirmation tag.
 """.
 -spec private(
     fuin_suite:t(),
     fuin_secret_tree:t(),
     binary(),
-    fuin_wire:framed_content(),
-    fuin_wire:auth(),
+    fuin_wire:authenticated_content(),
     non_neg_integer()
 ) -> {fuin_wire:private_message(), fuin_secret_tree:t()}.
-private(Suite, Tree, SenderDataSecret, Content, Auth, Padding) ->
+private(Suite, Tree, SenderDataSecret, Signed, Padding) ->
     try
+        true = is_integer(Padding) andalso Padding >= 0 andalso Padding =< ?PADDING,
+        #{wire_format := private_message, content := Content, auth := Auth} = Signed,
         #{
             group_id := GroupId,
             epoch := Epoch,
@@ -169,9 +237,9 @@ private(Suite, Tree, SenderDataSecret, Content, Auth, Padding) ->
 Decrypts who sent a PrivateMessage. The caller must check that the leaf is a
 member before going on, and find that member's signature key.
 """.
--spec sender_data(fuin_suite:t(), binary(), fuin_wire:private_message()) ->
+-spec open_sender(fuin_suite:t(), binary(), fuin_wire:private_message()) ->
     {ok, fuin_wire:sender_data()} | {error, decrypt | malformed}.
-sender_data(Suite, SenderDataSecret, Message) ->
+open_sender(Suite, SenderDataSecret, Message) ->
     try
         #{
             group_id := GroupId,
@@ -180,14 +248,12 @@ sender_data(Suite, SenderDataSecret, Message) ->
             encrypted_sender_data := Encrypted,
             ciphertext := Ciphertext
         } = Message,
+        {Key, Nonce} = fuin_key_schedule:sender_data(Suite, SenderDataSecret, Ciphertext),
+        Aad = fuin_encode:sender_data_aad(GroupId, Epoch, Type),
         maybe
-            true ?= byte_size(Ciphertext) >= ?TAG,
-            {Key, Nonce} = fuin_key_schedule:sender_data(Suite, SenderDataSecret, Ciphertext),
-            Aad = fuin_encode:sender_data_aad(GroupId, Epoch, Type),
             {ok, Plaintext} ?= fuin_suite:open(Suite, Key, Nonce, Aad, Encrypted),
             fuin_decode:sender_data(Plaintext)
         else
-            false -> {error, decrypt};
             {error, decrypt} -> {error, decrypt}
         end
     catch
@@ -195,8 +261,11 @@ sender_data(Suite, SenderDataSecret, Message) ->
     end.
 
 -doc """
-Decrypts a PrivateMessage and verifies its signature under the sender's key.
-On any error the caller keeps the tree it had.
+Decrypts a PrivateMessage, verifies its signature under the sender's key and
+gives the signed content back. On any error the caller keeps the tree it had.
+
+A message from an earlier epoch is opened with the tree, the sender data and
+the context of that epoch.
 """.
 -spec open_private(
     fuin_suite:t(),
@@ -206,8 +275,8 @@ On any error the caller keeps the tree it had.
     binary(),
     fuin_wire:group_context()
 ) ->
-    {ok, fuin_wire:framed_content(), fuin_wire:auth(), fuin_secret_tree:t()}
-    | {error, no_leaf | used | too_far | decrypt | malformed | signature}.
+    {ok, fuin_wire:authenticated_content(), fuin_secret_tree:t()}
+    | {error, epoch | no_leaf | used | too_far | decrypt | malformed | signature}.
 open_private(Suite, Tree, Message, SenderData, PublicKey, Context) ->
     try
         #{
@@ -219,6 +288,7 @@ open_private(Suite, Tree, Message, SenderData, PublicKey, Context) ->
         } = Message,
         #{leaf := Leaf, generation := Generation, reuse_guard := Guard} = SenderData,
         maybe
+            ok ?= current(Message, Context),
             {ok, Key, Nonce, Tree1} ?=
                 fuin_secret_tree:take(Tree, Leaf, ratchet(Type), Generation),
             Aad = fuin_encode:content_aad(GroupId, Epoch, Type, Data),
@@ -232,7 +302,7 @@ open_private(Suite, Tree, Message, SenderData, PublicKey, Context) ->
                 content => Body
             },
             true ?= verified(Suite, PublicKey, private_message, Content, Context, Auth),
-            {ok, Content, Auth, Tree1}
+            {ok, #{wire_format => private_message, content => Content, auth => Auth}, Tree1}
         else
             false -> {error, signature};
             {error, Reason} -> {error, Reason}

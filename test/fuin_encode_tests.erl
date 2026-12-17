@@ -374,11 +374,8 @@ framed(Sender, Body) ->
         content => Body
     }.
 
-framed_content_test() ->
-    ?assertEqual(
-        <<2, "id", 5:64, 1, 7:32, 1, "a", 1, 2, "hi">>,
-        fuin_encode:framed_content(framed({member, 7}, {application, ~"hi"}))
-    ).
+framed_bytes(Sender, Body) ->
+    <<2, "id", 5:64, Sender/binary, 1, "a", Body/binary>>.
 
 content_tbs_test_() ->
     Context = fuin_encode:group_context(context()),
@@ -386,38 +383,48 @@ content_tbs_test_() ->
     Commit = {commit, #{proposals => [], path => undefined}},
     [
         ?_assertEqual(
-            <<1:16, Number:16, (fuin_encode:framed_content(framed(Sender, Body)))/binary,
-                Signed/binary>>,
+            <<1:16, Number:16, (framed_bytes(SenderBytes, BodyBytes))/binary, Signed/binary>>,
             fuin_encode:content_tbs(Wire, framed(Sender, Body), context())
         )
-     || {Wire, Number, Sender, Body, Signed} <- [
-            {public_message, 1, {member, 7}, Remove, Context},
-            {private_message, 2, {member, 7}, Remove, Context},
-            {public_message, 1, new_member_commit, Commit, Context},
-            {public_message, 1, {external, 2}, Remove, <<>>},
-            {public_message, 1, new_member_proposal, Remove, <<>>}
+     || {Wire, Number, Sender, SenderBytes, Body, BodyBytes, Signed} <- [
+            {public_message, 1, {member, 7}, <<1, 7:32>>, Remove, <<2, 3:16, 6:32>>, Context},
+            {private_message, 2, {member, 7}, <<1, 7:32>>, Remove, <<2, 3:16, 6:32>>, Context},
+            {private_message, 2, {member, 7}, <<1, 7:32>>, {application, ~"hi"}, <<1, 2, "hi">>,
+                Context},
+            {public_message, 1, new_member_commit, <<4>>, Commit, <<3, 0, 0>>, Context},
+            {public_message, 1, {external, 2}, <<2, 2:32>>, Remove, <<2, 3:16, 6:32>>, <<>>},
+            {public_message, 1, new_member_proposal, <<3>>, Remove, <<2, 3:16, 6:32>>, <<>>}
         ]
     ].
 
-auth_test_() ->
-    Commit = {commit, #{proposals => [], path => undefined}},
+content_tbm_test_() ->
+    Commit = framed({member, 7}, {commit, #{proposals => [], path => undefined}}),
+    Remove = framed({member, 7}, {proposal, {remove, 6}}),
     [
         ?_assertEqual(
-            <<3, "sig">>,
-            fuin_encode:auth({application, ~"hi"}, #{
-                signature => ~"sig", confirmation_tag => undefined
-            })
+            <<(fuin_encode:content_tbs(public_message, Remove, context()))/binary, 3, "sig">>,
+            fuin_encode:content_tbm(
+                Remove, #{signature => ~"sig", confirmation_tag => undefined}, context()
+            )
         ),
         ?_assertEqual(
-            <<3, "sig", 3, "tag">>,
-            fuin_encode:auth(Commit, #{signature => ~"sig", confirmation_tag => ~"tag"})
+            <<
+                (fuin_encode:content_tbs(public_message, Commit, context()))/binary,
+                3,
+                "sig",
+                3,
+                "tag"
+            >>,
+            fuin_encode:content_tbm(
+                Commit, #{signature => ~"sig", confirmation_tag => ~"tag"}, context()
+            )
         )
     ].
 
 authenticated_content_test_() ->
     Commit = {commit, #{proposals => [], path => undefined}},
     Content = framed({member, 7}, Commit),
-    Framed = fuin_encode:framed_content(Content),
+    Framed = framed_bytes(<<1, 7:32>>, <<3, 0, 0>>),
     Signed = #{
         wire_format => public_message,
         content => Content,
@@ -443,8 +450,31 @@ authenticated_content_test_() ->
         ?_assertEqual(
             <<1:16, 2, "id", 5:64, 1, 7:32, 1, "a", 2, 3:16, 6:32, 3, "sig">>,
             fuin_encode:authenticated_content(Proposal)
-        ),
-        ?_assertError({badmatch, _}, fuin_encode:transcript_input(Proposal))
+        )
+    ].
+
+%% These may be handed plaintext.
+content_trace_test_() ->
+    Content = framed({member, 7}, {application, ~"SECRET"}),
+    Auth = #{signature => ~"sig", confirmation_tag => undefined},
+    Signed = #{wire_format => private_message, content => Content, auth => Auth},
+    [
+        ?_assertEqual(badarg, fuin_vectors:bare(fuin_encode, Function, Args))
+     || {Function, Args} <- [
+            {content_tbs, [private_message, maps:remove(epoch, Content), context()]},
+            {content_tbs, [private_message, maps:remove(sender, Content), context()]},
+            {content_tbs, [other_wire, Content, context()]},
+            {content_tbs, [private_message, Content, #{}]},
+            {content_tbm, [maps:remove(content, Content), Auth, context()]},
+            {content_tbm, [maps:remove(epoch, Content), Auth, context()]},
+            {content_tbm, [Content, #{}, context()]},
+            {content_tbm, [Content, Auth#{confirmation_tag := ~"tag"}, context()]},
+            {authenticated_content, [maps:remove(auth, Signed)]},
+            {authenticated_content, [Signed#{content := maps:remove(epoch, Content)}]},
+            {authenticated_content, [Signed#{wire_format := other_wire}]},
+            {transcript_input, [Signed]},
+            {transcript_input, [maps:remove(content, Signed)]}
+        ]
     ].
 
 aad_test_() ->

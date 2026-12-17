@@ -44,4 +44,4 @@ not_a_commit_test() ->
         },
         auth => #{signature => ~"sig", confirmation_tag => undefined}
     },
-    ?assertError({badmatch, _}, fuin_transcript:confirmed(Suite, <<>>, Content)).
+    ?assertError(badarg, fuin_transcript:confirmed(Suite, <<>>, Content)).
