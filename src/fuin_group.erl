@@ -19,13 +19,15 @@ What it does:
 - handshake messages as PublicMessage or PrivateMessage, application messages
   as PrivateMessage.
 
-What it refuses: proposals from outside the group, ReInit, branching, X.509
-credentials, and a group context extension that is not one RFC 9420 defines.
+What it refuses: proposals from outside the group, ReInit, branching, and a
+group context extension that is not one RFC 9420 defines.
 
 What is left to the caller:
 
 - whether the identity in a credential is who it says it is. `members/1`
-  gives the credentials to check, after joining and after every commit;
+  gives the credentials to check, after joining and after every commit. A
+  certificate is never opened here: that the first one of an X.509
+  credential holds the signature key of its leaf is part of that check;
 - the time. The lifetime of a key package is only checked by a call that is
   given `now`;
 - the order of messages. A message of another epoch is refused, not kept;
@@ -414,6 +416,7 @@ join(Welcome, KeyPackage, Private, Opts) ->
             ok ?= check(fuin_suite:equal(fuin_tree:hash(Suite, Tree), TreeHash), tree_hash),
             ok ?= fuin_tree:validate(Suite, Tree, GroupId),
             ok ?= suited(Suite, Rules, fuin_tree:members(Tree)),
+            ok ?= fuin_leaf_node:typed(staying(Tree, [])),
             {ok, Me} ?= found(fuin_tree:members(Tree), Leaf),
             {ok, Keys} ?= shared(Suite, Tree, #{2 * Me => EncryptionKey}, Me, Signer, PathSecret),
             Secrets = fuin_key_schedule:epoch(
@@ -491,6 +494,7 @@ enter(GroupInfo, KeyPackage, Private, Opts) ->
             {ok, ExternalPub} ?= external_pub(Suite, Carried),
             ok ?= fuin_leaf_node:suits(Suite, Leaf, key_package, Rules),
             {ok, Me, Tree1} ?= seated(Tree, Removes, Leaf, MaxLeaves),
+            ok ?= fuin_leaf_node:typed([Leaf | staying(Tree1, [])]),
             Ids = [
                 {external, Name, crypto:strong_rand_bytes(fuin_suite:nh(Suite))}
              || Name <- Names
@@ -670,6 +674,10 @@ member(Tree, Leaf, Reason) ->
         {ok, Node} -> {ok, Node};
         {error, no_member} -> {error, Reason}
     end.
+
+%% The leaf nodes of the members, without those at the leaves given.
+staying(Tree, Without) ->
+    [Leaf || {Index, Leaf} <- fuin_tree:members(Tree), not lists:member(Index, Without)].
 
 suited(_, _, []) ->
     ok;
@@ -1120,6 +1128,7 @@ changed(Group, Committer, List, Now) ->
         {ok, Tree3, Added} ?= added(Suite, Rules, Tree2, Adds, 0),
         ok ?= check(fuin_tree:leaves(Tree3) =< MaxLeaves, too_large),
         ok ?= fuin_tree:distinct(Tree3),
+        ok ?= fuin_leaf_node:typed(staying(Tree3, [])),
         ok ?= agreed(Suite, Rules, Tree3, Replaced),
         {ok, #{
             tree => Tree3,
@@ -1273,6 +1282,7 @@ leafed(Group, #{rules := Rules, tree := Tree}, Sender, #{leaf_node := Leaf}) ->
     maybe
         ok ?= fuin_leaf_node:suits(Suite, Leaf, commit, Rules),
         ok ?= check(Taken =:= [], duplicate_key),
+        ok ?= fuin_leaf_node:typed([Leaf | staying(Tree, [Sender])]),
         check(fuin_leaf_node:verify(Suite, Leaf, {GroupId, Sender}), signature)
     end.
 
@@ -1393,9 +1403,12 @@ sendable(Group, Proposal, Now, Removed) ->
                 fuin_decode:proposal(fuin_encode:proposal(Proposal)) =:= {ok, Proposal}, malformed
             ),
         case Proposal of
-            {add, KeyPackage} ->
+            {add, #{leaf_node := Leaf} = KeyPackage} ->
                 {ok, Rules} = rules(Extensions, Now),
-                fuin_key_package:check(Suite, KeyPackage, Rules);
+                case fuin_key_package:check(Suite, KeyPackage, Rules) of
+                    ok -> fuin_leaf_node:typed([Leaf | staying(Tree, Removed)]);
+                    {error, Reason} -> {error, Reason}
+                end;
             {remove, Leaf} ->
                 check(fuin_tree:member(Tree, Leaf) =/= {error, no_member}, proposals);
             {group_context_extensions, New} ->

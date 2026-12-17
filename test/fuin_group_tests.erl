@@ -127,8 +127,12 @@ committed(Groups, Who, Opts) ->
 
 %% `Who` adds new members, who join from the Welcome.
 joined(Suite, Groups, Who, Names, Opts) ->
-    New = #{Name => member(Suite, Name) || Name <- Names},
-    Adds = [{add, KeyPackage} || Name <- Names, {KeyPackage, _} <- [maps:get(Name, New)]],
+    welcomed(Groups, Who, [{Name, member(Suite, Name)} || Name <- Names], Opts).
+
+%% The same, for members who bring their key packages.
+welcomed(Groups, Who, Brought, Opts) ->
+    New = maps:from_list(Brought),
+    Adds = [{add, KeyPackage} || {_, {KeyPackage, _}} <- Brought],
     {Groups1, Welcome} = committed(Groups, Who, Opts#{proposals => Adds}),
     {welcome, Sealed} = wire(Welcome),
     Groups2 = maps:merge(
@@ -2292,3 +2296,237 @@ freed_key_test() ->
     ),
     Addition = forged(B, {commit, #{proposals => [{proposal, {add, KeyPackage}}], path => Shared}}),
     ?assertEqual({error, duplicate_key}, fuin_group:handle(C, Addition, #{})).
+
+%% A member with a certificate chain for a credential, who lists the
+%% credential types given. The library opens no certificate, so any bytes do.
+certified(Suite, Name, Kinds) ->
+    fuin_key_package:new(
+        Suite,
+        fuin_suite:key_pair(Suite),
+        {x509, [<<"certificate of ", Name/binary>>, ~"its issuer"]},
+        {0, 1 bsl 40},
+        #{credentials => Kinds}
+    ).
+
+%% A member with a basic credential who can judge a certificate too.
+versed(Suite, Name) ->
+    fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), {basic, Name}, {0, 1 bsl 40}, #{
+        credentials => [basic, x509]
+    }).
+
+%% A group whose members all have X.509 credentials: they join, talk, commit,
+%% update, and one comes in from outside. For every suite.
+certified_test_() ->
+    [
+        {timeout, 120, {integer_to_list(Id), ?_test(certified(Id))}}
+     || Id <- lists:seq(1, 7)
+    ].
+
+certified(Id) ->
+    {ok, Suite} = fuin_suite:find(Id),
+    {First, FirstPrivate} = certified(Suite, ~"a", [x509]),
+    {ok, Group} = fuin_group:create(Suite, ~"group", First, FirstPrivate, #{}),
+    Three = welcomed(
+        #{~"a" => Group},
+        ~"a",
+        [{Name, certified(Suite, Name, [x509])} || Name <- [~"b", ~"c"]],
+        #{}
+    ),
+    ?assertEqual(
+        [
+            {0, {x509, [~"certificate of a", ~"its issuer"]}},
+            {1, {x509, [~"certificate of b", ~"its issuer"]}},
+            {2, {x509, [~"certificate of c", ~"its issuer"]}}
+        ],
+        [
+            {Leaf, Credential}
+         || {Leaf, #{credential := Credential}} <- fuin_group:members(maps:get(~"c", Three))
+        ]
+    ),
+    {Moved, undefined} = committed(chatted(Three), ~"b", #{}),
+    {Renewed, undefined} = committed(proposed_by(Moved, ~"c", update, #{}), ~"a", #{}),
+    {KeyPackage, Private} = certified(Suite, ~"d", [x509]),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(maps:get(~"b", Renewed), #{})),
+    {ok, Commit, D} = fuin_group:enter(GroupInfo, KeyPackage, Private, #{}),
+    ?assertMatch(
+        {ok, #{credential := {x509, [~"certificate of d", _]}}, undefined},
+        fuin_group:entering(wire(Commit))
+    ),
+    Four =
+        #{
+            Name => begin
+                {ok, {entered, 3, undefined}, Next} = fuin_group:handle(
+                    Each, wire(Commit), taking(#{})
+                ),
+                Next
+            end
+         || Name := Each <- Renewed
+        },
+    agreed(Four#{~"d" => D}),
+    chatted(Four#{~"d" => D}).
+
+%% Basic and X.509 credentials in one group, whose members all list both. No
+%% one comes in who does not list a type that is in use, or whose own type a
+%% member does not list.
+mixed_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {First, FirstPrivate} = versed(Suite, ~"a"),
+    {ok, Group} = fuin_group:create(Suite, ~"group", First, FirstPrivate, #{}),
+    #{~"a" := A, ~"b" := B} =
+        Two = welcomed(
+            #{~"a" => Group}, ~"a", [{~"b", certified(Suite, ~"b", [basic, x509])}], #{}
+        ),
+    chatted(Two),
+    {Plain, PlainPrivate} = member(Suite, ~"c"),
+    {Narrow, _} = certified(Suite, ~"d", [x509]),
+    Sent = fun(KeyPackage) ->
+        forged(A, {commit, #{proposals => [{proposal, {add, KeyPackage}}], path => undefined}})
+    end,
+    [
+        begin
+            ?assertEqual(
+                {error, credential}, fuin_group:commit(A, #{proposals => [{add, KeyPackage}]})
+            ),
+            ?assertEqual({error, credential}, fuin_group:propose(A, {add, KeyPackage}, #{})),
+            ?assertEqual({error, credential}, fuin_group:handle(B, Sent(KeyPackage), #{}))
+        end
+     || KeyPackage <- [Plain, Narrow]
+    ],
+    {Able, _} = versed(Suite, ~"e"),
+    ?assertEqual({error, confirmation_tag}, fuin_group:handle(B, Sent(Able), #{})),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(A, #{})),
+    ?assertEqual({error, credential}, fuin_group:enter(GroupInfo, Plain, PlainPrivate, #{})),
+    {#{~"a" := Left}, Welcome} = committed(#{~"a" => A}, ~"a", #{
+        proposals => [{remove, 1}, {add, Plain}]
+    }),
+    {welcome, Sealed} = wire(Welcome),
+    {ok, Joined} = fuin_group:join(Sealed, Plain, PlainPrivate, #{}),
+    agreed(#{~"a" => Left, ~"c" => Joined}),
+    {_, #{~"a" := Basic}} = created(1, #{}),
+    {Certified, CertifiedPrivate} = certified(Suite, ~"f", [basic, x509]),
+    ?assertEqual({error, credential}, fuin_group:commit(Basic, #{proposals => [{add, Certified}]})),
+    {group_info, Unversed} = wire(fuin_group:group_info(Basic, #{})),
+    ?assertEqual(
+        {error, credential}, fuin_group:enter(Unversed, Certified, CertifiedPrivate, #{})
+    ).
+
+%% A member may not stop listing a credential type that is in use, by the
+%% leaf of a path or by an Update.
+narrowed_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {First, FirstPrivate} = versed(Suite, ~"a"),
+    {ok, Group} = fuin_group:create(Suite, ~"group", First, FirstPrivate, #{}),
+    #{~"a" := A, ~"b" := B, ~"c" := C} = welcomed(
+        #{~"a" => Group},
+        ~"a",
+        [{~"b", certified(Suite, ~"b", [basic, x509])}, {~"c", versed(Suite, ~"c")}],
+        #{}
+    ),
+    #{
+        tree := Tree,
+        keys := Keys,
+        me := Me,
+        signature_key := SignatureKey,
+        context := #{epoch := Epoch} = Context
+    } = groups_inside(C),
+    {ok, #{capabilities := Capabilities} = Mine} = fuin_tree:member(Tree, Me),
+    Narrow = Mine#{capabilities := Capabilities#{credentials := [1]}},
+    Pathed = fun(Template) ->
+        #{path := Path} = fuin_treekem:encap(
+            Suite,
+            Tree,
+            Keys,
+            Me,
+            Template,
+            SignatureKey,
+            Context#{epoch := Epoch + 1, tree_hash := <<>>},
+            []
+        ),
+        forged(C, {commit, #{proposals => [], path => Path}})
+    end,
+    ?assertEqual({error, confirmation_tag}, fuin_group:handle(A, Pathed(Mine), #{})),
+    ?assertEqual({error, credential}, fuin_group:handle(A, Pathed(Narrow), #{})),
+    Updated = fun(Template) ->
+        {Fresh, _} = fuin_hpke:derive_key_pair(Suite, crypto:strong_rand_bytes(32)),
+        Leaf = fuin_leaf_node:sign(
+            Suite,
+            SignatureKey,
+            Template#{encryption_key := Fresh, source := update},
+            {~"group", Me}
+        ),
+        {ok, {proposal, Me, Ref}, Waiting} = fuin_group:handle(
+            B, forged(C, {proposal, {update, Leaf}}), #{}
+        ),
+        fuin_group:handle(
+            Waiting, forged(A, {commit, #{proposals => [{reference, Ref}], path => undefined}}), #{}
+        )
+    end,
+    ?assertEqual({error, path}, Updated(Mine)),
+    ?assertEqual({error, credential}, Updated(Narrow)).
+
+%% A member may change its credential and what it lists by the leaf of a
+%% path, if the group it leaves behind can judge it: the leaf it had before
+%% no longer counts.
+widened_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {First, FirstPrivate} = versed(Suite, ~"a"),
+    {ok, Group} = fuin_group:create(Suite, ~"group", First, FirstPrivate, #{}),
+    #{~"a" := A, ~"b" := B} = welcomed(
+        #{~"a" => Group}, ~"a", [{~"b", member(Suite, ~"b")}], #{}
+    ),
+    #{
+        tree := Tree,
+        keys := Keys,
+        me := Me,
+        signature_key := SignatureKey,
+        context := #{epoch := Epoch} = Context
+    } = groups_inside(B),
+    {ok, #{capabilities := Capabilities} = Mine} = fuin_tree:member(Tree, Me),
+    #{path := Path} = fuin_treekem:encap(
+        Suite,
+        Tree,
+        Keys,
+        Me,
+        Mine#{
+            credential := {x509, [~"certificate of b"]},
+            capabilities := Capabilities#{credentials := [1, 2]}
+        },
+        SignatureKey,
+        Context#{epoch := Epoch + 1, tree_hash := <<>>},
+        []
+    ),
+    ?assertEqual(
+        {error, confirmation_tag},
+        fuin_group:handle(A, forged(B, {commit, #{proposals => [], path => Path}}), #{})
+    ).
+
+%% A tree in which a member does not list the credential type of another is
+%% not one to join, from a Welcome or from a GroupInfo.
+unjudged_test() ->
+    {Suite, #{~"a" := A}} = created(1, #{}),
+    {Certified, CertifiedPrivate} = certified(Suite, ~"b", [basic, x509]),
+    #{tree := Tree, signature_key := SignatureKey} = groups_inside(A),
+    {1, Grown} = fuin_tree:add(Tree, maps:get(leaf_node, Certified), 0),
+    Carried = {2, fuin_encode:ratchet_tree(fuin_tree:to_nodes(Grown))},
+    TreeHash = fuin_tree:hash(Suite, Grown),
+    ?assertEqual(
+        {error, credential},
+        fuin_group:join(
+            made_up(
+                A,
+                Certified,
+                #{extensions => [Carried], context => #{tree_hash => TreeHash}},
+                undefined
+            ),
+            Certified,
+            CertifiedPrivate,
+            #{}
+        )
+    ),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(A, #{})),
+    #{extensions := [_, Pub], group_context := Context} = GroupInfo,
+    Forged = fuin_welcome:sign(Suite, SignatureKey, GroupInfo#{
+        group_context := Context#{tree_hash := TreeHash}, extensions := [Carried, Pub]
+    }),
+    {Other, OtherPrivate} = certified(Suite, ~"c", [basic, x509]),
+    ?assertEqual({error, credential}, fuin_group:enter(Forged, Other, OtherPrivate, #{})).

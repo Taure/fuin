@@ -7,11 +7,13 @@ A leaf made by an update or a commit is signed together with its group id and
 its leaf index, so it cannot be moved to another group or another place in the
 tree. A leaf in a key package is signed on its own.
 
-Only basic credentials are taken. Whether the identity in one is who it says
-it is, the library cannot know: that is for whoever uses it to decide.
+A credential is basic or X.509. Whether the identity in one is who it says it
+is, the library cannot know: that is for whoever uses it to decide. A
+certificate is carried and never opened, so that its key is the signature key
+of the leaf, section 5.3, is for the caller to check too.
 """.
 
--export([sign/4, verify/3, suits/4, no_rules/0]).
+-export([sign/4, verify/3, suits/4, typed/1, no_rules/0]).
 
 -export_type([binding/0, place/0, rules/0]).
 
@@ -58,7 +60,8 @@ no_rules() ->
 
 -doc """
 Section 7.3, as far as a leaf can be judged without the tree it goes in: a
-basic credential, support for what the group requires, no extension it does
+credential of a type the leaf itself lists, and for X.509 at least one
+certificate, support for what the group requires, no extension it does
 not claim to know, the source that fits where it was found, a lifetime that
 holds, and an encryption key that can be encrypted to. The lifetime is that of
 a key package and is held against the time only where a key package is taken:
@@ -80,7 +83,7 @@ suits(Suite, Leaf, Place, #{required := Required, now := Now}) ->
     } = Leaf,
     #{credentials := Credentials} = Capabilities,
     maybe
-        ok ?= check(basic(Credential) andalso lists:member(1, Credentials), credential),
+        ok ?= check(lists:member(type(Credential), Credentials), credential),
         ok ?= check(capable(Capabilities, Required), capabilities),
         ok ?= check(capable(Capabilities, claimed(Extensions)), extensions),
         ok ?= check(placed(Source, Place), source),
@@ -91,8 +94,27 @@ suits(Suite, Leaf, Place, #{required := Required, now := Now}) ->
 check(true, _) -> ok;
 check(false, Reason) -> {error, Reason}.
 
-basic({basic, _}) -> true;
-basic({x509, _}) -> false.
+%% The type on the wire, section 17.5, or none for a chain that holds no
+%% certificate.
+type({basic, _}) -> 1;
+type({x509, [_ | _] = Chain}) -> present(lists:member(<<>>, Chain));
+type({x509, []}) -> none.
+
+present(false) -> 2;
+present(true) -> none.
+
+-doc """
+Section 7.3, for the members of a tree together: every member lists the
+credential type of every member, so each can judge all the others.
+""".
+-spec typed([fuin_wire:leaf_node()]) -> ok | {error, credential}.
+typed(Leaves) ->
+    Used = lists:usort([type(Credential) || #{credential := Credential} <- Leaves]),
+    Unable = [
+        Listed
+     || #{capabilities := #{credentials := Listed}} <- Leaves, Used -- Listed =/= []
+    ],
+    check(Unable =:= [], credential).
 
 claimed(Extensions) ->
     #{extensions => [Type || {Type, _} <- Extensions], proposals => [], credentials => []}.

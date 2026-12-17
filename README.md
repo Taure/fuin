@@ -48,6 +48,32 @@ whether it may replace a leaf and which. Who may come in that way is for the
 caller to decide, from what `fuin_group:entering/1` shows:
 [ADR 0006](docs/adr/0006-external-commits.md).
 
+A member is named by a basic credential, as above, or by a chain of
+certificates: `fuin_key_package:new/5` takes `{x509, Chain}`, each
+certificate as DER and the member's own first. fuin opens no certificate. A
+caller that lists X.509 among the types it can judge checks every chain it
+meets, and that the first certificate holds the signature key of the leaf it
+came in:
+
+```erlang
+-include_lib("public_key/include/public_key.hrl").
+
+%% true = subject_key(First) =:= SignatureKey, for each member
+%% #{credential := {x509, [First | _]}, signature_key := SignatureKey}
+%% of fuin_group:members/1.
+subject_key(Der) ->
+    #'OTPCertificate'{
+        tbsCertificate = #'OTPTBSCertificate'{
+            subjectPublicKeyInfo = #'OTPSubjectPublicKeyInfo'{
+                subjectPublicKey = #'ECPoint'{point = Point}
+            }
+        }
+    } = public_key:pkix_decode_cert(Der, otp),
+    Point.
+```
+
+See [ADR 0007](docs/adr/0007-x509-credentials.md).
+
 A message is a term. `fuin_encode:message/1` and `fuin_decode:message/1` take
 it to and from the wire. What the group state does and what it leaves to the
 caller is in the `fuin_group` module doc and in

@@ -94,6 +94,7 @@ suits_test_() ->
             extensions := [16#F001], proposals := [16#F002], credentials := [1, 16#F003]
         }
     },
+    Certified = Leaf#{capabilities := Capabilities#{credentials := [1, 2]}},
     [
         ?_assertEqual(Expected, fuin_leaf_node:suits(Suite, Changed, Place, Rules))
      || {Expected, Changed, Place, Rules} <- [
@@ -110,6 +111,26 @@ suits_test_() ->
             {{error, source}, Leaf#{source := {commit, ~"hash"}}, key_package, None},
             {{error, source}, Leaf#{source := {commit, ~"hash"}}, update, None},
             {{error, credential}, Leaf#{credential := {x509, [~"certificate"]}}, tree, None},
+            {ok, Certified#{credential := {x509, [~"certificate"]}}, tree, None},
+            {ok, Certified#{credential := {x509, [~"certificate", ~"issuer"]}}, tree, None},
+            {ok, Certified, tree, None},
+            {{error, credential}, Certified#{credential := {x509, []}}, tree, None},
+            {{error, credential}, Certified#{credential := {x509, [<<>>]}}, tree, None},
+            {
+                {error, credential},
+                Certified#{credential := {x509, [~"certificate", <<>>]}},
+                tree,
+                None
+            },
+            {
+                ok,
+                Leaf#{
+                    credential := {x509, [~"certificate"]},
+                    capabilities := Capabilities#{credentials := [2]}
+                },
+                tree,
+                None
+            },
             {
                 {error, credential},
                 Leaf#{capabilities := Capabilities#{credentials := []}},
@@ -170,3 +191,28 @@ order_test() ->
         {error, invalid_key},
         fuin_leaf_node:suits(Suite, Plain, key_package, Rules#{now := 15})
     ).
+
+%% Every member lists the credential type of every member.
+typed_test_() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {_, #{capabilities := Capabilities} = Plain} = leaf(Suite, {key_package, 10, 20}),
+    Leaf = fun(Credential, Listed) ->
+        Plain#{credential := Credential, capabilities := Capabilities#{credentials := Listed}}
+    end,
+    Basic = {basic, ~"alice"},
+    Chain = {x509, [~"certificate"]},
+    [
+        ?_assertEqual(Expected, fuin_leaf_node:typed(Leaves))
+     || {Expected, Leaves} <- [
+            {ok, []},
+            {ok, [Leaf(Basic, [1])]},
+            {ok, [Leaf(Basic, [1]), Leaf(Basic, [1, 2])]},
+            {ok, [Leaf(Chain, [2]), Leaf(Chain, [2, 1])]},
+            {ok, [Leaf(Basic, [1, 2]), Leaf(Chain, [2, 1, 16#0A0A])]},
+            {{error, credential}, [Leaf(Basic, [1]), Leaf(Chain, [1, 2])]},
+            {{error, credential}, [Leaf(Basic, [1, 2]), Leaf(Chain, [2])]},
+            {{error, credential}, [Leaf(Basic, [1, 2]), Leaf(Basic, [1, 2]), Leaf(Chain, [2])]},
+            {{error, credential}, [Leaf(Basic, [])]},
+            {{error, credential}, [Leaf({x509, []}, [1, 2])]}
+        ]
+    ].
