@@ -12,6 +12,14 @@ without the other fails.
 
 -export([
     message/1,
+    content_tbs/3,
+    content_tbm/3,
+    authenticated_content/1,
+    transcript_input/1,
+    content_aad/4,
+    private_content/3,
+    sender_data_aad/3,
+    sender_data/1,
     key_package/1,
     leaf_node/1,
     proposal/1,
@@ -43,6 +51,103 @@ membership({external, _}, undefined) -> <<>>;
 membership(new_member_proposal, undefined) -> <<>>;
 membership(new_member_commit, undefined) -> <<>>.
 
+-doc """
+FramedContentTBS, what the signature of a message covers. The group context is
+part of it when the sender is a member or joins by this commit.
+
+This and the three functions after it may be handed plaintext, so they fail
+with `badarg` and nothing else.
+""".
+-spec content_tbs(
+    fuin_wire:wire_format(), fuin_wire:framed_content(), fuin_wire:group_context()
+) -> binary().
+content_tbs(Wire, Content, Context) ->
+    try
+        tbs(Wire, Content, Context)
+    catch
+        error:_ -> error(badarg)
+    end.
+
+tbs(Wire, #{sender := Sender} = Content, Context) ->
+    <<
+        1:16,
+        (wire_format(Wire)):16,
+        (framed_content(Content))/binary,
+        (signed_context(Sender, Context))/binary
+    >>.
+
+signed_context({member, _}, Context) -> group_context(Context);
+signed_context(new_member_commit, Context) -> group_context(Context);
+signed_context({external, _}, _) -> <<>>;
+signed_context(new_member_proposal, _) -> <<>>.
+
+wire_format(public_message) -> 1;
+wire_format(private_message) -> 2.
+
+-doc "AuthenticatedContentTBM, what the membership tag of a PublicMessage covers.".
+-spec content_tbm(fuin_wire:framed_content(), fuin_wire:auth(), fuin_wire:group_context()) ->
+    binary().
+content_tbm(Content, Auth, Context) ->
+    try
+        #{content := Body} = Content,
+        <<(tbs(public_message, Content, Context))/binary, (auth(Body, Auth))/binary>>
+    catch
+        error:_ -> error(badarg)
+    end.
+
+-spec authenticated_content(fuin_wire:authenticated_content()) -> binary().
+authenticated_content(Signed) ->
+    try
+        #{wire_format := Wire, content := #{content := Body} = Content, auth := Auth} = Signed,
+        <<(wire_format(Wire)):16, (framed_content(Content))/binary, (auth(Body, Auth))/binary>>
+    catch
+        error:_ -> error(badarg)
+    end.
+
+-doc "ConfirmedTranscriptHashInput: a commit up to and including its signature.".
+-spec transcript_input(fuin_wire:authenticated_content()) -> binary().
+transcript_input(Signed) ->
+    try
+        #{
+            wire_format := Wire,
+            content := #{content := {commit, _}} = Content,
+            auth := #{signature := Signature}
+        } = Signed,
+        <<(wire_format(Wire)):16, (framed_content(Content))/binary, (vec(Signature))/binary>>
+    catch
+        error:_ -> error(badarg)
+    end.
+
+-doc "PrivateContentAAD.".
+-spec content_aad(binary(), fuin_wire:u64(), fuin_wire:content_type(), binary()) -> binary().
+content_aad(GroupId, Epoch, Type, Data) ->
+    <<(sender_data_aad(GroupId, Epoch, Type))/binary, (vec(Data))/binary>>.
+
+-doc "SenderDataAAD.".
+-spec sender_data_aad(binary(), fuin_wire:u64(), fuin_wire:content_type()) -> binary().
+sender_data_aad(GroupId, Epoch, Type) ->
+    <<(vec(GroupId))/binary, (number(64, Epoch))/binary, (content_type(Type))>>.
+
+-spec sender_data(fuin_wire:sender_data()) -> binary().
+sender_data(#{leaf := Leaf, generation := Generation, reuse_guard := <<Guard:4/binary>>}) ->
+    <<(number(32, Leaf))/binary, (number(32, Generation))/binary, Guard/binary>>.
+
+-doc """
+PrivateMessageContent with `Padding` zero bytes after it. Takes plaintext, so
+it fails with `badarg` and nothing else.
+""".
+-spec private_content(fuin_wire:content(), fuin_wire:auth(), non_neg_integer()) -> binary().
+private_content(Body, Auth, Padding) ->
+    try
+        <<(body(Body))/binary, (auth(Body, Auth))/binary, 0:(Padding * 8)>>
+    catch
+        error:_ -> error(badarg)
+    end.
+
+body({application, Data}) -> vec(Data);
+body({proposal, Proposal}) -> proposal(Proposal);
+body({commit, Commit}) -> commit(Commit).
+
 framed_content(#{
     group_id := GroupId,
     epoch := Epoch,
@@ -63,10 +168,9 @@ sender({external, Index}) -> <<2, (number(32, Index))/binary>>;
 sender(new_member_proposal) -> <<3>>;
 sender(new_member_commit) -> <<4>>.
 
-content({application, Data}) -> <<1, (vec(Data))/binary>>;
-content({proposal, Proposal}) -> <<2, (proposal(Proposal))/binary>>;
-content({commit, Commit}) -> <<3, (commit(Commit))/binary>>.
+content({Type, _} = Body) -> <<(content_type(Type)), (body(Body))/binary>>.
 
+%% FramedContentAuthData. The body says whether a confirmation tag belongs.
 auth(Body, #{signature := Signature, confirmation_tag := Tag}) ->
     <<(vec(Signature))/binary, (confirmation(Body, Tag))/binary>>.
 

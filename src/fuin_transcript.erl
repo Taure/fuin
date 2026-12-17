@@ -8,13 +8,10 @@ the latest one. The interim hash adds that Commit's confirmation tag.
 
 -export([confirmed/3, interim/3]).
 
--doc """
-`Input` is the encoded ConfirmedTranscriptHashInput: the wire format, the
-framed content and the signature of the Commit.
-""".
--spec confirmed(fuin_suite:t(), binary(), binary()) -> binary().
-confirmed(Suite, Interim, Input) ->
-    fuin_suite:hash(Suite, <<Interim/binary, Input/binary>>).
+-doc "Fails with `badarg` for content that is not a commit.".
+-spec confirmed(fuin_suite:t(), binary(), fuin_wire:authenticated_content()) -> binary().
+confirmed(Suite, Interim, Commit) ->
+    fuin_suite:hash(Suite, <<Interim/binary, (fuin_encode:transcript_input(Commit))/binary>>).
 
 -spec interim(fuin_suite:t(), binary(), binary()) -> binary().
 interim(Suite, Confirmed, ConfirmationTag) ->

@@ -489,3 +489,87 @@ key_package_test_() ->
         ),
         ?_assertEqual({error, malformed}, fuin_decode:key_package(<<1:16, 7>>))
     ].
+
+authenticated_content_test_() ->
+    Content = <<2, "id", 5:64, 1, 7:32, 1, "a">>,
+    Framed = #{
+        group_id => ~"id",
+        epoch => 5,
+        sender => {member, 7},
+        authenticated_data => ~"a"
+    },
+    [
+        ?_assertEqual(
+            {ok, #{
+                wire_format => public_message,
+                content => Framed#{content => {application, ~"hi"}},
+                auth => #{signature => ~"sig", confirmation_tag => undefined}
+            }},
+            fuin_decode:authenticated_content(<<1:16, Content/binary, 1, 2, "hi", 3, "sig">>)
+        ),
+        ?_assertEqual(
+            {ok, #{
+                wire_format => private_message,
+                content => Framed#{content => {commit, #{proposals => [], path => undefined}}},
+                auth => #{signature => ~"sig", confirmation_tag => ~"tag"}
+            }},
+            fuin_decode:authenticated_content(
+                <<2:16, Content/binary, 3, 0, 0, 3, "sig", 3, "tag">>
+            )
+        ),
+        ?_assertEqual(
+            {error, malformed},
+            fuin_decode:authenticated_content(<<0:16, Content/binary, 1, 2, "hi", 3, "sig">>)
+        ),
+        ?_assertEqual(
+            {error, malformed},
+            fuin_decode:authenticated_content(<<3:16, Content/binary, 1, 2, "hi", 3, "sig">>)
+        ),
+        ?_assertEqual(
+            {error, malformed},
+            fuin_decode:authenticated_content(<<1:16, Content/binary, 1, 2, "hi", 3, "sig", 0>>)
+        ),
+        ?_assertEqual(
+            {error, malformed},
+            fuin_decode:authenticated_content(<<1:16, Content/binary, 1, 2, "hi", 3, "si">>)
+        ),
+        ?_assertEqual({error, malformed}, fuin_decode:authenticated_content(<<1>>))
+    ].
+
+private_content_test_() ->
+    Auth = #{signature => ~"sig", confirmation_tag => undefined},
+    [
+        ?_assertEqual(Result, fuin_decode:private_content(Type, Bin))
+     || {Type, Bin, Result} <- [
+            {application, <<2, "hi", 3, "sig">>, {ok, {application, ~"hi"}, Auth}},
+            {application, <<2, "hi", 3, "sig", 0, 0, 0>>, {ok, {application, ~"hi"}, Auth}},
+            {application, <<2, "hi", 3, "sig", 0, 1, 0>>, {error, malformed}},
+            {application, <<2, "hi", 3, "sig", 0, 0, 128>>, {error, malformed}},
+            {application, <<2, "hi", 3, "si">>, {error, malformed}},
+            {application, <<2, "h">>, {error, malformed}},
+            {application, <<>>, {error, malformed}},
+            {proposal, <<3:16, 6:32, 3, "sig">>, {ok, {proposal, {remove, 6}}, Auth}},
+            {proposal, <<3:16, 6:32, 3, "sig", 0>>, {ok, {proposal, {remove, 6}}, Auth}},
+            {proposal, <<9:16, 6:32, 3, "sig">>, {error, malformed}},
+            {
+                commit,
+                <<0, 0, 3, "sig", 3, "tag", 0, 0>>,
+                {ok, {commit, #{proposals => [], path => undefined}}, Auth#{
+                    confirmation_tag := ~"tag"
+                }}
+            },
+            {commit, <<0, 0, 3, "sig">>, {error, malformed}},
+            {commit, <<0, 2, 3, "sig", 3, "tag">>, {error, malformed}}
+        ]
+    ].
+
+sender_data_test_() ->
+    [
+        ?_assertEqual(
+            {ok, #{leaf => 7, generation => 9, reuse_guard => ~"abcd"}},
+            fuin_decode:sender_data(<<7:32, 9:32, "abcd">>)
+        ),
+        ?_assertEqual({error, malformed}, fuin_decode:sender_data(<<7:32, 9:32, "abc">>)),
+        ?_assertEqual({error, malformed}, fuin_decode:sender_data(<<7:32, 9:32, "abcde">>)),
+        ?_assertEqual({error, malformed}, fuin_decode:sender_data(<<>>))
+    ].

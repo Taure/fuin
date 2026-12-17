@@ -10,25 +10,38 @@ vector_test_() ->
 
 hashes(V) ->
     Suite = fuin_vectors:suite(V),
-    Content = fuin_vectors:hex(V, ~"authenticated_content"),
-    %% The confirmation tag is the last field of an AuthenticatedContent that
-    %% carries a Commit.
-    TagSize = fuin_suite:nh(Suite),
-    HeaderSize = byte_size(fuin_codec:encode_varint(TagSize)),
-    InputSize = byte_size(Content) - TagSize - HeaderSize,
-    <<Input:InputSize/binary, Header:HeaderSize/binary, Tag/binary>> = Content,
-    ?assertEqual(fuin_codec:encode_varint(TagSize), Header),
+    Bytes = fuin_vectors:hex(V, ~"authenticated_content"),
+    {ok, Commit} = fuin_decode:authenticated_content(Bytes),
+    #{content := #{content := {commit, _}}} = Commit,
+    Tag = tag(Commit),
+    ?assertEqual(Bytes, fuin_encode:authenticated_content(Commit)),
     Confirmed = fuin_transcript:confirmed(
-        Suite, fuin_vectors:hex(V, ~"interim_transcript_hash_before"), Input
+        Suite, fuin_vectors:hex(V, ~"interim_transcript_hash_before"), Commit
     ),
     ?assertEqual(fuin_vectors:hex(V, ~"confirmed_transcript_hash_after"), Confirmed),
     ?assertEqual(
         fuin_vectors:hex(V, ~"interim_transcript_hash_after"),
         fuin_transcript:interim(Suite, Confirmed, Tag)
     ),
-    ?assertEqual(
-        Tag,
-        fuin_key_schedule:confirmation_tag(
-            Suite, fuin_vectors:hex(V, ~"confirmation_key"), Confirmed
+    ?assert(
+        fuin_key_schedule:check_confirmation_tag(
+            Suite, fuin_vectors:hex(V, ~"confirmation_key"), Confirmed, Tag
         )
     ).
+
+tag(#{auth := #{confirmation_tag := Tag}}) when is_binary(Tag) -> Tag.
+
+not_a_commit_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    Content = #{
+        wire_format => public_message,
+        content => #{
+            group_id => <<>>,
+            epoch => 0,
+            sender => {member, 0},
+            authenticated_data => <<>>,
+            content => {proposal, {remove, 1}}
+        },
+        auth => #{signature => ~"sig", confirmation_tag => undefined}
+    },
+    ?assertError(badarg, fuin_transcript:confirmed(Suite, <<>>, Content)).
