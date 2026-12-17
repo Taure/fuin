@@ -573,3 +573,50 @@ sender_data_test_() ->
         ?_assertEqual({error, malformed}, fuin_decode:sender_data(<<7:32, 9:32, "abcde">>)),
         ?_assertEqual({error, malformed}, fuin_decode:sender_data(<<>>))
     ].
+
+%% A tree is read up to a number of nodes and no further.
+limit_test_() ->
+    Parent = <<1, 2, 1, "k", 1, "h", 0>>,
+    Three = <<0, Parent/binary, 0>>,
+    Tree = <<(byte_size(Three)), Three/binary>>,
+    Read = [
+        undefined,
+        {parent, #{encryption_key => ~"k", parent_hash => ~"h", unmerged_leaves => []}},
+        undefined
+    ],
+    [
+        ?_assertEqual({ok, Read}, fuin_decode:ratchet_tree(Tree, 3)),
+        ?_assertEqual({ok, Read}, fuin_decode:ratchet_tree(Tree, 4)),
+        ?_assertEqual({error, too_large}, fuin_decode:ratchet_tree(Tree, 2)),
+        ?_assertEqual({error, too_large}, fuin_decode:ratchet_tree(Tree, 1)),
+        ?_assertEqual({error, too_large}, fuin_decode:ratchet_tree(Tree, 0)),
+        ?_assertEqual({ok, []}, fuin_decode:ratchet_tree(<<0>>, 0)),
+        ?_assertEqual({ok, [undefined]}, fuin_decode:ratchet_tree(<<1, 0>>, 1)),
+        ?_assertEqual({error, malformed}, fuin_decode:ratchet_tree(<<1, 0, 0>>, 8)),
+        ?_assertEqual({error, malformed}, fuin_decode:ratchet_tree(<<2, 0>>, 8)),
+        ?_assertEqual({error, malformed}, fuin_decode:ratchet_tree(<<>>, 8)),
+        ?_assertEqual({error, malformed}, fuin_decode:ratchet_tree(<<3, 0, 0, 2>>, 8)),
+        ?_assertEqual({error, malformed}, fuin_decode:ratchet_tree(<<3, 0, 1, 3>>, 8)),
+        ?_assertEqual({error, too_large}, fuin_decode:ratchet_tree(<<3, 0, 0, 2>>, 2)),
+        ?_assertEqual(
+            fuin_decode:ratchet_tree(Tree), fuin_decode:ratchet_tree(Tree, 3)
+        )
+    ].
+
+required_capabilities_test_() ->
+    Required = #{extensions => [3, 16#F001], proposals => [9], credentials => []},
+    Encoded = fuin_encode:required_capabilities(Required),
+    [
+        ?_assertEqual({ok, Required}, fuin_decode:required_capabilities(Encoded)),
+        ?_assertEqual(
+            {ok, #{extensions => [], proposals => [], credentials => [1, 2]}},
+            fuin_decode:required_capabilities(<<0, 0, 4, 1:16, 2:16>>)
+        ),
+        ?_assertEqual({error, malformed}, fuin_decode:required_capabilities(<<Encoded/binary, 0>>)),
+        ?_assertEqual({error, malformed}, fuin_decode:required_capabilities(<<0, 0>>)),
+        ?_assertEqual({error, malformed}, fuin_decode:required_capabilities(<<0>>)),
+        ?_assertEqual({error, malformed}, fuin_decode:required_capabilities(<<>>)),
+        ?_assertEqual({error, malformed}, fuin_decode:required_capabilities(<<1, 3, 0, 0>>)),
+        ?_assertEqual({error, malformed}, fuin_decode:required_capabilities(<<0, 3, 0, 0, 1, 0>>)),
+        ?_assertEqual({error, malformed}, fuin_decode:required_capabilities(<<0, 0, 3, 0, 1, 0>>))
+    ].

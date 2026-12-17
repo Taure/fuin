@@ -146,6 +146,10 @@ group_info_test() ->
     Rest = <<7, 5:16, 1, "y", 6:16, 0, 3, "tag", 8:32, 3, "sig">>,
     ?assertEqual(<<Encoded/binary, Rest/binary>>, fuin_encode:group_info(GroupInfo)),
     ?assertEqual(
+        <<Encoded/binary, 7, 5:16, 1, "y", 6:16, 0, 3, "tag", 8:32>>,
+        fuin_encode:group_info_tbs(GroupInfo)
+    ),
+    ?assertEqual(
         <<1:16, 4:16, Encoded/binary, Rest/binary>>,
         fuin_encode:message({group_info, GroupInfo})
     ).
@@ -197,6 +201,10 @@ key_package_test() ->
     },
     Encoded = <<1:16, 7:16, 4, "init", Leaf/binary, 3, 2:16, 0, 3, "sig">>,
     ?assertEqual(Encoded, fuin_encode:key_package(KeyPackage)),
+    ?assertEqual(
+        <<1:16, 7:16, 4, "init", Leaf/binary, 3, 2:16, 0>>,
+        fuin_encode:key_package_tbs(KeyPackage)
+    ),
     ?assertEqual(<<1:16, 5:16, Encoded/binary>>, fuin_encode:message({key_package, KeyPackage})),
     ?assertEqual(<<1:16, Encoded/binary>>, fuin_encode:proposal({add, KeyPackage})).
 
@@ -610,4 +618,20 @@ tree_hash_input_test_() ->
             fuin_encode:parent_hash_input(~"key", ~"ph", ~"hash")
         ),
         ?_assertEqual(<<1, "k", 0, 0>>, fuin_encode:parent_hash_input(~"k", <<>>, <<>>))
+    ].
+
+required_capabilities_test_() ->
+    [
+        ?_assertEqual(
+            <<4, 3:16, 16#F001:16, 2, 9:16, 0>>,
+            fuin_encode:required_capabilities(#{
+                extensions => [3, 16#F001], proposals => [9], credentials => []
+            })
+        ),
+        ?_assertEqual(
+            <<0, 0, 2, 1:16>>,
+            fuin_encode:required_capabilities(#{
+                extensions => [], proposals => [], credentials => [1]
+            })
+        )
     ].

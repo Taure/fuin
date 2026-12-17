@@ -158,6 +158,29 @@ bad_keys(Suite) ->
         <<4, (binary:copy(<<0>>, Size))/binary>>
     ].
 
+%% One is the smallest scalar a P-curve takes, and its public key is the base
+%% point: the one point that, added to itself as often as the scalar of any
+%% other key pair says, gives that pair's public key.
+least_test_() ->
+    [
+        fun() ->
+            Suite = suite(Id),
+            Base = fuin_hpke:public(Suite, <<1:(Size * 8)>>),
+            {Public, Private} = fuin_hpke:derive_key_pair(Suite, ~"input keying material"),
+            ?assertEqual(
+                Public,
+                iolist_to_binary([
+                    4,
+                    crypto:compute_key(ecdh, Base, Private, Curve),
+                    binary:part(Public, Size + 1, Size)
+                ])
+            ),
+            ?assertError(invalid_private_key, fuin_hpke:public(Suite, <<0:(Size * 8)>>))
+        end
+     || {Id, Size, Curve} <- [{2, 32, secp256r1}, {7, 48, secp384r1}]
+    ] ++
+        [?_assertMatch(<<4, _:132/binary>>, fuin_hpke:public(suite(5), <<1:528>>))].
+
 private_key_test_() ->
     [
         {

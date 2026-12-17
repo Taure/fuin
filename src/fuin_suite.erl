@@ -19,6 +19,7 @@ error through, because both would put the key in the stack trace.
     equal/2,
     seal/5,
     open/5,
+    key_pair/1,
     sign/3,
     verify/4
 ]).
@@ -112,6 +113,17 @@ unseal(_, _, _, _, _) ->
 sized(Suite, Key, Nonce) ->
     is_binary(Key) andalso is_binary(Nonce) andalso
         byte_size(Key) =:= nk(Suite) andalso byte_size(Nonce) =:= nn(Suite).
+
+-doc "A fresh signature key pair.".
+-spec key_pair(t()) -> {Public :: binary(), Private :: binary()}.
+key_pair(Suite) ->
+    {Type, _, Curve} = scheme(Suite),
+    case crypto:generate_key(generated(Type), Curve) of
+        {Public, Private} when is_binary(Public), is_binary(Private) -> {Public, Private}
+    end.
+
+generated(eddsa) -> eddsa;
+generated(ecdsa) -> ecdh.
 
 -spec sign(t(), binary(), binary()) -> binary().
 sign(Suite, Private, Message) ->

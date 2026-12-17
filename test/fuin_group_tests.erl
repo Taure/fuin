@@ -1,0 +1,1685 @@
+-module(fuin_group_tests).
+
+-include_lib("eunit/include/eunit.hrl").
+
+%% The passive client vectors: join from a Welcome, then follow the group
+%% through every epoch and end each one with its epoch authenticator.
+welcome_test_() ->
+    Vectors = fuin_vectors:load("passive-client-welcome"),
+    [?_assertEqual(56, length(Vectors)) | [?_test(passive(V)) || V <- Vectors]].
+
+commit_test_() ->
+    Vectors = fuin_vectors:load("passive-client-handling-commit"),
+    [?_assertEqual(91, length(Vectors)) | [?_test(passive(V)) || V <- Vectors]].
+
+random_test_() ->
+    Vectors = fuin_vectors:load("passive-client-random"),
+    [?_assertEqual(1, length(Vectors)) | [{timeout, 300, ?_test(passive(V))} || V <- Vectors]].
+
+passive(V) ->
+    Suite = fuin_vectors:suite(V),
+    {ok, {key_package, KeyPackage}} = fuin_decode:message(fuin_vectors:hex(V, ~"key_package")),
+    {ok, {welcome, Welcome}} = fuin_decode:message(fuin_vectors:hex(V, ~"welcome")),
+    Private = #{
+        init => scalar(Suite, fuin_vectors:hex(V, ~"init_priv")),
+        encryption => scalar(Suite, fuin_vectors:hex(V, ~"encryption_priv")),
+        signature => scalar(Suite, fuin_vectors:hex(V, ~"signature_priv"))
+    },
+    #{init_key := InitKey, leaf_node := #{encryption_key := LeafKey}} = KeyPackage,
+    ?assertEqual(InitKey, fuin_hpke:public(Suite, maps:get(init, Private))),
+    ?assertEqual(LeafKey, fuin_hpke:public(Suite, maps:get(encryption, Private))),
+    Psks =
+        #{
+            fuin_vectors:hex(Psk, ~"psk_id") => fuin_vectors:hex(Psk, ~"psk")
+         || Psk <- fuin_vectors:list(V, ~"external_psks")
+        },
+    {ok, Group} = fuin_group:join(Welcome, KeyPackage, Private, with_tree(V, #{psks => Psks})),
+    ?assertEqual(
+        fuin_vectors:hex(V, ~"initial_epoch_authenticator"), fuin_group:authenticator(Group)
+    ),
+    followed(Group, fuin_vectors:list(V, ~"epochs"), #{psks => Psks}).
+
+%% The generator of the vectors writes a P-521 private key without its leading
+%% zero bytes: 65 bytes for most. RFC 9180 section 7.1 has it at 66, and so
+%% does this library. A private key never travels, so the vectors show nothing
+%% about the protocol here.
+scalar(#{id := 5}, Key) when byte_size(Key) < 66 ->
+    <<0:((66 - byte_size(Key)) * 8), Key/binary>>;
+scalar(_, Key) ->
+    Key.
+
+-spec with_tree(json:decode_value(), fuin_group:join_options()) -> fuin_group:join_options().
+with_tree(#{~"ratchet_tree" := Hex}, Opts) when is_binary(Hex) ->
+    {ok, Nodes} = fuin_decode:ratchet_tree(binary:decode_hex(Hex)),
+    Opts#{tree => Nodes};
+with_tree(#{~"ratchet_tree" := null}, Opts) ->
+    Opts.
+
+followed(_, [], _) ->
+    ok;
+followed(Group, [Epoch | Rest], Opts) ->
+    Proposed = proposed(Group, fuin_vectors:list(Epoch, ~"proposals"), Opts),
+    {ok, Commit} = fuin_decode:message(fuin_vectors:hex(Epoch, ~"commit")),
+    {ok, {commit, _}, Next} = fuin_group:handle(Proposed, Commit, Opts),
+    ?assertEqual(fuin_group:epoch(Group) + 1, fuin_group:epoch(Next)),
+    ?assertEqual(fuin_vectors:hex(Epoch, ~"epoch_authenticator"), fuin_group:authenticator(Next)),
+    followed(Next, Rest, Opts).
+
+proposed(Group, [], _) ->
+    Group;
+proposed(Group, [Hex | Rest], Opts) when is_binary(Hex) ->
+    {ok, Message} = fuin_decode:message(binary:decode_hex(Hex)),
+    {ok, {proposal, _, _}, Group1} = fuin_group:handle(Group, Message, Opts),
+    proposed(Group1, Rest, Opts).
+
+%% Groups made here. `Groups` maps a name to that member's view of the group.
+
+member(Suite, Name) ->
+    fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), Name, {0, 1 bsl 40}).
+
+created(Id, Opts) ->
+    {ok, Suite} = fuin_suite:find(Id),
+    {KeyPackage, Private} = member(Suite, ~"a"),
+    {ok, Group} = fuin_group:create(Suite, ~"group", KeyPackage, Private, Opts),
+    {Suite, #{~"a" => Group}}.
+
+%% The options of a commit, cut down to what the other calls take.
+-spec handling(fuin_group:commit_options()) -> fuin_group:handle_options().
+handling(Opts) ->
+    Held =
+        case Opts of
+            #{psks := Psks} -> #{psks => Psks};
+            #{} -> #{}
+        end,
+    case Opts of
+        #{now := Now} -> Held#{now => Now};
+        #{} -> Held
+    end.
+
+-spec joining(fuin_group:commit_options()) -> fuin_group:join_options().
+joining(#{psks := Psks}) -> #{psks => Psks};
+joining(#{}) -> #{}.
+
+-spec proposing(fuin_group:commit_options()) -> fuin_group:propose_options().
+proposing(#{wire := Wire}) -> #{wire => Wire};
+proposing(#{}) -> #{}.
+
+%% What goes out comes back in from the wire.
+wire(Message) ->
+    {ok, Decoded} = fuin_decode:message(fuin_encode:message(Message)),
+    Decoded.
+
+%% `Who` commits, everyone else takes the commit.
+committed(Groups, Who, Opts) ->
+    {ok, #{commit := Commit, welcome := Welcome}, Staged} =
+        fuin_group:commit(maps:get(Who, Groups), Opts),
+    {ok, Mine} = fuin_group:merge(Staged),
+    Others =
+        #{
+            Name => begin
+                {ok, {commit, _}, Next} = fuin_group:handle(Group, wire(Commit), handling(Opts)),
+                Next
+            end
+         || Name := Group <- Groups, Name =/= Who
+        },
+    agreed(Others#{Who => Mine}),
+    {Others#{Who => Mine}, Welcome}.
+
+%% `Who` adds new members, who join from the Welcome.
+joined(Suite, Groups, Who, Names, Opts) ->
+    New = #{Name => member(Suite, Name) || Name <- Names},
+    Adds = [{add, KeyPackage} || Name <- Names, {KeyPackage, _} <- [maps:get(Name, New)]],
+    {Groups1, Welcome} = committed(Groups, Who, Opts#{proposals => Adds}),
+    {welcome, Sealed} = wire(Welcome),
+    Groups2 = maps:merge(
+        Groups1,
+        #{
+            Name => begin
+                {ok, Group} = fuin_group:join(Sealed, KeyPackage, Private, joining(Opts)),
+                Group
+            end
+         || Name := {KeyPackage, Private} <- New
+        }
+    ),
+    agreed(Groups2),
+    Groups2.
+
+agreed(Groups) ->
+    [First | Rest] = maps:values(Groups),
+    [keyed(Group) || Group <- [First | Rest]],
+    [
+        begin
+            ?assertEqual(fuin_group:epoch(First), fuin_group:epoch(Group)),
+            ?assertEqual(fuin_group:authenticator(First), fuin_group:authenticator(Group)),
+            ?assertEqual(fuin_group:tree(First), fuin_group:tree(Group)),
+            ?assertEqual(
+                fuin_group:export(First, ~"label", ~"context", 32),
+                fuin_group:export(Group, ~"label", ~"context", 32)
+            )
+        end
+     || Group <- Rest
+    ],
+    ok.
+
+%% `Who` says something and everyone else reads it.
+said(Groups, Who, Data) ->
+    {ok, Message, Mine} = fuin_group:seal(maps:get(Who, Groups), Data, #{}),
+    Leaf = fuin_group:me(Mine),
+    Others =
+        #{
+            Name => begin
+                {ok, {application, Leaf, Data}, Next} = fuin_group:handle(
+                    Group, wire(Message), #{}
+                ),
+                Next
+            end
+         || Name := Group <- Groups, Name =/= Who
+        },
+    Others#{Who => Mine}.
+
+chatted(Groups) ->
+    chatted(Groups, maps:keys(Groups)).
+
+chatted(Groups, []) -> Groups;
+chatted(Groups, [Who | Rest]) -> chatted(said(Groups, Who, <<"from ", Who/binary>>), Rest).
+
+%% `Who` proposes and everyone else keeps the proposal.
+proposed_by(Groups, Who, Proposal, Opts) ->
+    {ok, Message, Mine} = fuin_group:propose(maps:get(Who, Groups), Proposal, proposing(Opts)),
+    Others =
+        #{
+            Name => begin
+                {ok, {proposal, _, _}, Next} = fuin_group:handle(
+                    Group, wire(Message), handling(Opts)
+                ),
+                Next
+            end
+         || Name := Group <- Groups, Name =/= Who
+        },
+    Others#{Who => Mine}.
+
+%% A group is created, grows, talks, has a member change its key, loses a
+%% member and goes on, for every suite and both ways to send a handshake
+%% message.
+life_test_() ->
+    [
+        {timeout, 120, {lists:flatten(io_lib:format("~p ~p", [Id, Wire])), ?_test(life(Id, Wire))}}
+     || Id <- lists:seq(1, 7), Wire <- [public_message, private_message]
+    ].
+
+life(Id, Wire) ->
+    Opts = #{wire => Wire},
+    {Suite, Alone} = created(Id, #{}),
+    ?assertEqual(0, fuin_group:epoch(maps:get(~"a", Alone))),
+    ?assertEqual(~"group", fuin_group:id(maps:get(~"a", Alone))),
+    Two = chatted(joined(Suite, Alone, ~"a", [~"b"], Opts)),
+    Four = chatted(joined(Suite, Two, ~"b", [~"c", ~"d"], Opts)),
+    ?assertEqual(2, fuin_group:epoch(maps:get(~"d", Four))),
+    ?assertEqual(
+        [{0, ~"a"}, {1, ~"b"}, {2, ~"c"}, {3, ~"d"}],
+        [
+            {Leaf, Name}
+         || {Leaf, #{credential := {basic, Name}}} <- fuin_group:members(maps:get(~"c", Four))
+        ]
+    ),
+    Updated = proposed_by(Four, ~"c", update, Opts),
+    {Moved, undefined} = committed(Updated, ~"a", Opts),
+    {Empty, undefined} = committed(chatted(Moved), ~"d", Opts),
+    Leaving = maps:get(~"c", Empty),
+    {ok, #{commit := Commit}, Staged} = fuin_group:commit(
+        maps:get(~"b", Empty), Opts#{proposals => [{remove, 2}]}
+    ),
+    {ok, B} = fuin_group:merge(Staged),
+    {ok, {removed, 1}, Out} = fuin_group:handle(Leaving, wire(Commit), #{}),
+    ?assertEqual(fuin_group:epoch(Leaving), fuin_group:epoch(Out)),
+    Left =
+        #{
+            Name => begin
+                {ok, {commit, 1}, Next} = fuin_group:handle(
+                    maps:get(Name, Empty), wire(Commit), #{}
+                ),
+                Next
+            end
+         || Name <- [~"a", ~"d"]
+        },
+    Three = chatted(Left#{~"b" => B}),
+    agreed(Three),
+    ?assertEqual([0, 1, 3], [Leaf || {Leaf, _} <- fuin_group:members(B)]),
+    {ok, Late, _} = fuin_group:seal(B, ~"after", #{}),
+    ?assertEqual({error, epoch}, fuin_group:handle(Out, wire(Late), #{})),
+    Back = chatted(joined(Suite, Three, ~"d", [~"e"], Opts)),
+    ?assertEqual(2, fuin_group:me(maps:get(~"e", Back))),
+    ?assertNotEqual(
+        fuin_group:authenticator(maps:get(~"a", Three)),
+        fuin_group:authenticator(maps:get(~"a", Back))
+    ).
+
+%% A larger group, every member committing in turn.
+turns_test_() ->
+    {timeout, 120,
+        ?_test(begin
+            {Suite, Alone} = created(1, #{}),
+            Names = [<<"m", (integer_to_binary(N))/binary>> || N <- lists:seq(1, 8)],
+            Groups = joined(Suite, Alone, ~"a", Names, #{}),
+            Final = turned(Groups, maps:keys(Groups)),
+            ?assertEqual(10, fuin_group:epoch(maps:get(~"a", Final))),
+            chatted(Final)
+        end)}.
+
+turned(Groups, []) ->
+    Groups;
+turned(Groups, [Who | Rest]) ->
+    {Next, undefined} = committed(Groups, Who, #{}),
+    turned(Next, Rest).
+
+%% A commit that only adds may leave the update path out. The new member then
+%% gets no path secret and holds only its own leaf key.
+pathless_test() ->
+    {Suite, Alone} = created(1, #{}),
+    Two = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    Three = chatted(joined(Suite, Two, ~"a", [~"c"], #{path => false})),
+    {Four, undefined} = committed(Three, ~"c", #{}),
+    chatted(Four),
+    {ok, #{commit := {public_message, #{content := #{content := {commit, Commit}}}}}, _} =
+        fuin_group:commit(maps:get(~"a", Four), #{
+            wire => public_message, path => false, proposals => [{remove, 1}]
+        }),
+    ?assertMatch(#{path := #{nodes := [_ | _]}}, Commit),
+    {ok, #{commit := {public_message, #{content := #{content := {commit, Bare}}}}}, _} =
+        fuin_group:commit(maps:get(~"a", Four), #{wire => public_message, path => false}),
+    ?assertMatch(#{proposals := [], path := #{}}, Bare).
+
+%% The tree may travel outside the Welcome.
+tree_test() ->
+    {Suite, Alone} = created(1, #{}),
+    {KeyPackage, Private} = member(Suite, ~"b"),
+    {ok, #{welcome := {welcome, Welcome}}, Staged} = fuin_group:commit(maps:get(~"a", Alone), #{
+        proposals => [{add, KeyPackage}], ratchet_tree => false
+    }),
+    {ok, A} = fuin_group:merge(Staged),
+    ?assertEqual({error, no_tree}, fuin_group:join(Welcome, KeyPackage, Private, #{})),
+    {ok, B} = fuin_group:join(Welcome, KeyPackage, Private, #{tree => fuin_group:tree(A)}),
+    chatted(#{~"a" => A, ~"b" => B}),
+    [First, {parent, _}, Last] = fuin_group:tree(A),
+    ?assertEqual(
+        {error, tree_hash},
+        fuin_group:join(Welcome, KeyPackage, Private, #{tree => [First, undefined, Last]})
+    ),
+    ?assertEqual(
+        {error, too_large},
+        fuin_group:join(Welcome, KeyPackage, Private, #{tree => fuin_group:tree(A), max_leaves => 1})
+    ),
+    {Other, Unrelated} = member(Suite, ~"b"),
+    ?assertEqual({error, not_for_me}, fuin_group:join(Welcome, Other, Unrelated, #{})),
+    ?assertEqual({error, not_for_me}, fuin_group:join(Welcome, KeyPackage, Unrelated, #{})),
+    #{encrypted_group_info := <<Byte, Info/binary>>} = Welcome,
+    ?assertEqual(
+        {error, decrypt},
+        fuin_group:join(
+            Welcome#{encrypted_group_info := <<(Byte bxor 1), Info/binary>>},
+            KeyPackage,
+            Private,
+            #{tree => fuin_group:tree(A)}
+        )
+    ).
+
+%% PSKs: one from outside, and the resumption secret of an earlier epoch.
+psk_test() ->
+    Known = #{psks => #{~"id" => ~"a pre-shared key"}},
+    {Suite, Alone} = created(1, #{}),
+    Two = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    Proposed = proposed_by(Two, ~"b", {psk, ~"id"}, Known),
+    {ok, #{commit := Commit}, _} = fuin_group:commit(maps:get(~"a", Proposed), Known),
+    ?assertMatch(
+        {ok, #{dropped := [_]}, _}, fuin_group:commit(maps:get(~"a", Proposed), #{})
+    ),
+    ?assertEqual({error, psk}, fuin_group:handle(maps:get(~"b", Proposed), wire(Commit), #{})),
+    ?assertEqual(
+        {error, confirmation_tag},
+        fuin_group:handle(maps:get(~"b", Proposed), wire(Commit), #{psks => #{~"id" => ~"other"}})
+    ),
+    {Keyed, undefined} = committed(Proposed, ~"a", Known),
+    {Resumed, undefined} = committed(chatted(Keyed), ~"b", #{proposals => [{resumption, 1}]}),
+    Three = joined(Suite, Resumed, ~"a", [~"c"], Known#{proposals => [{psk, ~"id"}]}),
+    chatted(Three),
+    ?assertEqual(
+        {error, psk},
+        fuin_group:commit(maps:get(~"a", Three), #{proposals => [{resumption, 99}]})
+    ),
+    ?assertEqual(
+        {error, psk},
+        fuin_group:commit(maps:get(~"a", Three), #{proposals => [{resumption, 3}]})
+    ),
+    ?assertEqual(
+        {error, psk}, fuin_group:propose(maps:get(~"b", Three), {resumption, 3}, #{})
+    ),
+    ?assertMatch(
+        {ok, _, _},
+        fuin_group:commit(maps:get(~"a", Three), Known#{
+            proposals => [{resumption, 4}, {resumption, 4}, {psk, ~"id"}, {psk, ~"id"}]
+        })
+    ),
+    {KeyPackage, Private} = member(Suite, ~"d"),
+    {ok, #{welcome := {welcome, Welcome}}, _} = fuin_group:commit(maps:get(~"a", Three), Known#{
+        proposals => [{add, KeyPackage}, {psk, ~"id"}]
+    }),
+    ?assertEqual({error, psk}, fuin_group:join(Welcome, KeyPackage, Private, #{})),
+    ?assertMatch({ok, _}, fuin_group:join(Welcome, KeyPackage, Private, Known)),
+    ?assertEqual(
+        {error, psk},
+        fuin_group:commit(maps:get(~"a", Three), #{
+            proposals => [{add, KeyPackage}, {resumption, 4}]
+        })
+    ).
+
+%% Only as many epochs back as the group keeps.
+%% Every private key a member holds is the key of the node it is held for.
+keyed(Group) ->
+    #{suite := Suite, tree := Tree, keys := Keys} = groups_inside(Group),
+    [
+        ?assertEqual({ok, fuin_hpke:public(Suite, Private)}, fuin_tree:key(Tree, Index))
+     || Index := Private <- Keys
+    ].
+
+kept_epochs_test() ->
+    {_, Alone} = created(1, #{kept_epochs => 2}),
+    {One, undefined} = committed(Alone, ~"a", #{}),
+    {Two, undefined} = committed(One, ~"a", #{}),
+    A = maps:get(~"a", Two),
+    ?assertMatch({ok, _, _}, fuin_group:commit(A, #{proposals => [{resumption, 2}]})),
+    ?assertMatch({ok, _, _}, fuin_group:commit(A, #{proposals => [{resumption, 1}]})),
+    ?assertEqual({error, psk}, fuin_group:commit(A, #{proposals => [{resumption, 0}]})).
+
+%% New extensions for the group context bind every member.
+extensions_test() ->
+    Required = fun(Extensions, Proposals, Credentials) ->
+        {3,
+            fuin_encode:required_capabilities(#{
+                extensions => Extensions, proposals => Proposals, credentials => Credentials
+            })}
+    end,
+    {Suite, Alone} = created(1, #{}),
+    Two = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    {Set, undefined} = committed(Two, ~"a", #{
+        proposals => [{extensions, [Required([3], [1], [1]), {5, <<>>}]}]
+    }),
+    Three = chatted(joined(Suite, Set, ~"b", [~"c"], #{})),
+    A = maps:get(~"a", Three),
+    [
+        ?assertEqual(
+            {error, Reason}, fuin_group:commit(A, #{proposals => [{extensions, Extensions}]})
+        )
+     || {Reason, Extensions} <- [
+            {extensions, [{16#F000, <<>>}]},
+            {extensions, [{1, ~"an application id"}]},
+            {extensions, [{2, <<>>}]},
+            {extensions, [{4, ~"an external key"}]},
+            {extensions, [{0, <<>>}]},
+            {extensions, [{6, <<>>}]},
+            {extensions, [{3, ~"not required capabilities"}]},
+            {capabilities, [Required([16#F000], [], [])]},
+            {capabilities, [Required([], [16#F000], [])]},
+            {capabilities, [Required([], [], [2])]}
+        ]
+    ],
+    ?assertEqual(
+        {error, proposals},
+        fuin_group:commit(A, #{proposals => [{extensions, []}, {extensions, [{5, <<>>}]}]})
+    ),
+    {Cleared, undefined} = committed(Three, ~"c", #{proposals => [{extensions, []}]}),
+    chatted(Cleared),
+    {KeyPackage, Private} = member(Suite, ~"z"),
+    ?assertEqual(
+        {error, extensions},
+        fuin_group:create(Suite, ~"g", KeyPackage, Private, #{extensions => [{16#F000, <<>>}]})
+    ),
+    ?assertEqual(
+        {error, capabilities},
+        fuin_group:create(Suite, ~"g", KeyPackage, Private, #{
+            extensions => [Required([], [], [2])]
+        })
+    ),
+    ?assertMatch(
+        {ok, _},
+        fuin_group:create(Suite, ~"g", KeyPackage, Private, #{
+            extensions => [Required([1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6, 7], [1])]
+        })
+    ).
+
+%% A commit made here waits until it is merged, and another commit that
+%% arrives first wins.
+staged_test() ->
+    Public = #{wire => public_message},
+    {Suite, Alone} = created(1, #{}),
+    Two = #{~"a" := A, ~"b" := B} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    ?assertEqual({error, nothing}, fuin_group:merge(A)),
+    {ok, #{commit := Mine}, Staged} = fuin_group:commit(A, Public),
+    ?assertEqual(fuin_group:epoch(A), fuin_group:epoch(Staged)),
+    {ok, {commit, 0}, Echoed} = fuin_group:handle(Staged, wire(Mine), #{}),
+    {ok, Merged} = fuin_group:merge(Staged),
+    ?assertEqual(fuin_group:authenticator(Merged), fuin_group:authenticator(Echoed)),
+    ?assertEqual({error, own}, fuin_group:handle(A, wire(Mine), #{})),
+    ?assertEqual({error, staged}, fuin_group:commit(Staged, Public)),
+    {ok, #{commit := Again}, Twice} = fuin_group:commit(fuin_group:discard(Staged), Public),
+    ?assertEqual({error, nothing}, fuin_group:merge(fuin_group:discard(Staged))),
+    ?assertEqual({error, own}, fuin_group:handle(Twice, wire(Mine), #{})),
+    ?assertMatch({ok, {commit, 0}, _}, fuin_group:handle(Twice, wire(Again), #{})),
+    {ok, #{commit := Theirs}, TheirStaged} = fuin_group:commit(B, Public),
+    {ok, {commit, 1}, Moved} = fuin_group:handle(Staged, wire(Theirs), #{}),
+    {ok, Winner} = fuin_group:merge(TheirStaged),
+    agreed(#{~"a" => Moved, ~"b" => Winner}),
+    ?assertEqual({error, nothing}, fuin_group:merge(Moved)),
+    ?assertEqual({error, epoch}, fuin_group:handle(Moved, wire(Mine), #{})),
+    {ok, #{commit := Sealed}, Private} = fuin_group:commit(A, #{}),
+    ?assertEqual({error, own}, fuin_group:handle(Private, wire(Sealed), #{})),
+    {ok, Said, Mid} = fuin_group:seal(Private, ~"while waiting", #{}),
+    ?assertMatch(
+        {ok, {application, 0, ~"while waiting"}, _}, fuin_group:handle(B, wire(Said), #{})
+    ),
+    ?assertMatch({ok, _}, fuin_group:merge(Mid)),
+    chatted(Two).
+
+%% What a member may not do, and what a message that was changed on the way
+%% comes to.
+refused_test_() ->
+    Public = #{wire => public_message},
+    {Suite, Alone} = created(1, #{}),
+    Three =
+        #{~"a" := A, ~"b" := B, ~"c" := C} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    {ok, Said, _} = fuin_group:seal(A, ~"once", #{}),
+    {ok, {application, 0, ~"once"}, Heard} = fuin_group:handle(B, wire(Said), #{}),
+    {ok, Update, Updating} = fuin_group:propose(B, update, Public),
+    {ok, {proposal, 1, Ref}, Waiting} = fuin_group:handle(A, wire(Update), #{}),
+    {ok, #{commit := {public_message, Commit} = Whole}, _} = fuin_group:commit(Waiting, Public),
+    #{content := #{content := {commit, #{proposals := Named} = Body}} = Content} = Commit,
+    Altered = fun(Change) -> {public_message, maps:merge(Commit, Change)} end,
+    {KeyPackage, _} = member(Suite, ~"d"),
+    {Short, _} = fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"e", {10, 20}),
+    #{leaf_node := Leaf} = KeyPackage,
+    [
+        ?_assertEqual([{reference, Ref}], Named),
+        ?_assertEqual({error, used}, fuin_group:handle(Heard, wire(Said), #{})),
+        ?_assertEqual({error, own}, fuin_group:handle(A, wire(Said), #{})),
+        ?_assertMatch({ok, {proposal, 1, Ref}, _}, fuin_group:handle(Waiting, wire(Update), #{})),
+        ?_assertMatch({ok, {proposal, 1, Ref}, _}, fuin_group:handle(Updating, wire(Update), #{})),
+        ?_assertEqual({error, unknown_proposal}, fuin_group:handle(C, wire(Whole), #{})),
+        ?_assertMatch({ok, {commit, 0}, _}, fuin_group:handle(Updating, wire(Whole), #{})),
+        ?_assertEqual(
+            {error, membership_tag},
+            fuin_group:handle(
+                Updating,
+                Altered(#{content => Content#{content := {commit, Body#{proposals := []}}}}),
+                #{}
+            )
+        ),
+        ?_assertEqual(
+            {error, membership_tag},
+            fuin_group:handle(Updating, Altered(#{membership_tag => ~"tag"}), #{})
+        ),
+        ?_assertEqual(
+            {error, sender},
+            fuin_group:handle(Updating, Altered(#{content => Content#{sender := {member, 9}}}), #{})
+        ),
+        ?_assertEqual(
+            {error, sender},
+            fuin_group:handle(
+                Updating, Altered(#{content => Content#{sender := {external, 0}}}), #{}
+            )
+        ),
+        ?_assertEqual(
+            {error, epoch},
+            fuin_group:handle(Updating, Altered(#{content => Content#{epoch := 7}}), #{})
+        ),
+        ?_assertEqual(
+            {error, epoch},
+            fuin_group:handle(Updating, Altered(#{content => Content#{group_id := ~"other"}}), #{})
+        ),
+        ?_assertEqual({error, message}, fuin_group:handle(A, {key_package, KeyPackage}, #{})),
+        ?_assertEqual(
+            {error, proposals}, fuin_group:commit(A, #{proposals => [{remove, 0}]})
+        ),
+        ?_assertEqual(
+            {error, proposals}, fuin_group:commit(A, #{proposals => [{remove, 1}, {remove, 1}]})
+        ),
+        ?_assertEqual({error, proposals}, fuin_group:commit(A, #{proposals => [{remove, 7}]})),
+        ?_assertMatch(
+            {ok, #{dropped := [Ref]}, _},
+            fuin_group:commit(Waiting, #{proposals => [{remove, 1}]})
+        ),
+        ?_assertEqual(
+            {error, duplicate_key},
+            fuin_group:commit(A, #{proposals => [{add, KeyPackage}, {add, KeyPackage}]})
+        ),
+        ?_assertEqual(
+            {error, signature},
+            fuin_group:commit(A, #{
+                proposals => [{add, KeyPackage#{leaf_node := Leaf#{credential := {basic, ~"x"}}}}]
+            })
+        ),
+        ?_assertEqual(
+            {error, signature},
+            fuin_group:commit(A, #{proposals => [{add, KeyPackage#{extensions := [{9, <<>>}]}}]})
+        ),
+        ?_assertEqual(
+            {error, cipher_suite},
+            fuin_group:commit(A, #{proposals => [{add, KeyPackage#{cipher_suite := 2}}]})
+        ),
+        ?_assertEqual(
+            {error, version},
+            fuin_group:commit(A, #{proposals => [{add, KeyPackage#{version := 2}}]})
+        ),
+        ?_assertEqual(
+            {error, invalid_key},
+            fuin_group:commit(A, #{
+                proposals => [{add, KeyPackage#{init_key := maps:get(encryption_key, Leaf)}}]
+            })
+        ),
+        ?_assertEqual(
+            {error, lifetime},
+            fuin_group:commit(A, #{now => 30, proposals => [{add, Short}]})
+        ),
+        ?_assertEqual(
+            {error, lifetime}, fuin_group:commit(A, #{now => 5, proposals => [{add, Short}]})
+        ),
+        ?_assertMatch(
+            {ok, _, _}, fuin_group:commit(A, #{now => 15, proposals => [{add, Short}]})
+        ),
+        ?_assertMatch({ok, _, _}, fuin_group:commit(A, #{proposals => [{add, Short}]})),
+        ?_assertEqual(
+            {error, too_large},
+            fuin_group:commit(maps:get(~"a", limited(#{max_leaves => 2})), #{
+                proposals => [{add, KeyPackage}]
+            })
+        ),
+        ?_assertEqual(ok, agreed(Three))
+    ].
+
+%% A group of two where both hold to the same limits.
+limited(Limits) ->
+    {Suite, #{~"a" := A}} = created(1, Limits),
+    {KeyPackage, Private} = member(Suite, ~"b"),
+    {ok, #{welcome := {welcome, Welcome}}, Staged} = fuin_group:commit(A, #{
+        proposals => [{add, KeyPackage}]
+    }),
+    {ok, Merged} = fuin_group:merge(Staged),
+    {ok, B} = fuin_group:join(Welcome, KeyPackage, Private, Limits),
+    #{~"a" => Merged, ~"b" => B}.
+
+%% An epoch holds only so many proposals.
+too_many_test() ->
+    #{~"a" := A, ~"b" := B} = limited(#{max_proposals => 2}),
+    Public = #{wire => public_message},
+    {ok, First, A1} = fuin_group:propose(A, {psk, ~"one"}, Public),
+    {ok, Second, A2} = fuin_group:propose(A1, {psk, ~"two"}, Public),
+    ?assertEqual({error, too_many}, fuin_group:propose(A2, {psk, ~"three"}, Public)),
+    {ok, _, B1} = fuin_group:handle(B, wire(First), #{}),
+    {ok, _, B2} = fuin_group:handle(B1, wire(Second), #{}),
+    {ok, Third, _} = fuin_group:propose(A1, {psk, ~"three"}, Public),
+    ?assertEqual({error, too_many}, fuin_group:handle(B2, wire(Third), #{})),
+    Psk = fun(Id) -> {proposal, {psk, {external, Id, crypto:strong_rand_bytes(32)}}} end,
+    Commit = fun(Proposals) ->
+        forged(B, {commit, #{proposals => Proposals, path => undefined}})
+    end,
+    Known = #{psks => #{~"one" => ~"1", ~"two" => ~"2", ~"three" => ~"3"}},
+    ?assertEqual(
+        {error, too_many},
+        fuin_group:handle(A2, Commit([Psk(~"one"), Psk(~"two"), Psk(~"three")]), Known)
+    ),
+    ?assertEqual(
+        {error, confirmation_tag},
+        fuin_group:handle(A2, Commit([Psk(~"one"), Psk(~"two")]), Known)
+    ),
+    {ok, {proposal, 0, Ref}, _} = fuin_group:handle(B, wire(First), #{}),
+    ?assertEqual(
+        {error, proposals},
+        fuin_group:handle(A2, Commit([{reference, Ref}, {reference, Ref}]), Known)
+    ),
+    ?assertEqual(
+        {error, too_many},
+        fuin_group:commit(A, Known#{proposals => [{psk, ~"one"}, {psk, ~"two"}, {psk, ~"three"}]})
+    ).
+
+%% A member cannot update itself in a commit it makes, in or out of the list.
+own_update_test() ->
+    {Suite, Alone} = created(1, #{}),
+    Two = #{~"a" := A} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    ?assertError(badarg, fuin_group:commit(A, #{proposals => [update]})),
+    Proposed = proposed_by(Two, ~"a", update, #{}),
+    {ok, #{commit := {public_message, #{content := #{content := {commit, Commit}}}}}, _} =
+        fuin_group:commit(maps:get(~"a", Proposed), #{wire => public_message}),
+    ?assertMatch(#{proposals := []}, Commit),
+    {Moved, undefined} = committed(Proposed, ~"b", #{}),
+    chatted(Moved),
+    ?assertEqual(2, fuin_group:epoch(maps:get(~"a", Moved))).
+
+%% Nothing of a group reaches an exception.
+bare_test_() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    {KeyPackage, Private} = member(Suite, ~"c"),
+    {ok, #{welcome := {welcome, Welcome}}, _} = fuin_group:commit(A, #{
+        proposals => [{add, KeyPackage}]
+    }),
+    {ok, Message, _} = fuin_group:seal(A, ~"data", #{}),
+    Broken = maps:remove(suite, groups_inside(A)),
+    [
+        ?_assertEqual(badarg, fuin_vectors:bare(fuin_group, Function, Args))
+     || {Function, Args} <- [
+            {create, [#{}, ~"group", KeyPackage, Private, #{}]},
+            {create, [Suite, not_an_id, KeyPackage, Private, #{}]},
+            {create, [Suite, ~"group", #{}, Private, #{}]},
+            {create, [Suite, ~"group", KeyPackage, #{}, #{}]},
+            {create, [Suite, ~"group", KeyPackage, Private#{encryption := not_a_key}, #{}]},
+            {create, [Suite, ~"group", KeyPackage, Private, not_options]},
+            {join, [not_a_welcome, KeyPackage, Private, #{}]},
+            {join, [Welcome, #{}, Private, #{}]},
+            {join, [Welcome, KeyPackage, #{}, #{}]},
+            {join, [Welcome, KeyPackage, Private#{init := not_a_key}, #{}]},
+            {handle, [not_a_group, Message, #{}]},
+            {handle, [Broken, Message, #{}]},
+            {handle, [A, {public_message, #{content => #{sender => {member, 0}}}}, #{}]},
+            {propose, [not_a_group, update, #{}]},
+            {propose, [Broken, update, #{}]},
+            {propose, [A, not_a_proposal, #{}]},
+            {propose, [A, {psk, not_an_id}, #{}]},
+            {propose, [A, update, #{wire => not_a_wire}]},
+            {commit, [not_a_group, #{}]},
+            {commit, [Broken, #{}]},
+            {commit, [A, #{proposals => not_a_list}]},
+            {commit, [A, #{proposals => [{add, #{}}]}]},
+            {commit, [A, #{padding => -1}]},
+            {merge, [not_a_group]},
+            {seal, [not_a_group, ~"data", #{}]},
+            {seal, [Broken, ~"data", #{}]},
+            {seal, [A, not_data, #{}]},
+            {seal, [A, ~"data", #{padding => 70000}]},
+            {id, [not_a_group]},
+            {epoch, [not_a_group]},
+            {me, [not_a_group]},
+            {members, [not_a_group]},
+            {tree, [not_a_group]},
+            {authenticator, [not_a_group]},
+            {export, [not_a_group, ~"label", ~"context", 32]},
+            {export, [A, not_a_label, ~"context", 32]},
+            {export, [A, ~"label", ~"context", -1]}
+        ]
+    ].
+
+%% The group term is opaque. The tests that break one on purpose, or send what
+%% this library would not, reach inside through a function the type checker
+%% does not follow.
+-spec groups_inside(fuin_group:t()) -> dynamic().
+groups_inside(Group) ->
+    binary_to_term(term_to_binary(Group)).
+
+%% A message a member could send and this library would not make.
+forged(Group, Content) ->
+    #{
+        suite := Suite,
+        context := #{group_id := GroupId, epoch := Epoch} = Context,
+        me := Me,
+        signature_key := SignatureKey,
+        secrets := #{membership := Key}
+    } = groups_inside(Group),
+    #{auth := Auth} =
+        Signed = fuin_framing:sign(
+            Suite,
+            SignatureKey,
+            public_message,
+            #{
+                group_id => GroupId,
+                epoch => Epoch,
+                sender => {member, Me},
+                authenticated_data => <<>>,
+                content => Content
+            },
+            Context
+        ),
+    Tagged =
+        case Content of
+            {commit, _} -> Signed#{auth := Auth#{confirmation_tag := ~"not the tag"}};
+            _ -> Signed
+        end,
+    wire({public_message, fuin_framing:public(Suite, Key, Tagged, Context)}).
+
+%% Commits and proposals that are well formed and signed by a member, and
+%% still not allowed.
+forged_test_() ->
+    Known = #{psks => #{~"id" => ~"a pre-shared key"}},
+    {Suite, Alone} = created(1, #{}),
+    Three = #{~"a" := A, ~"b" := B} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    #{signature_key := SignatureKey} = groups_inside(B),
+    [_, _, {leaf, Mine} | _] = fuin_group:tree(B),
+    Nonce = crypto:strong_rand_bytes(32),
+    Psk = {psk, {external, ~"id", Nonce}},
+    {Fresh, _} = fuin_hpke:derive_key_pair(Suite, crypto:strong_rand_bytes(32)),
+    Update = fun(Change, Binding) ->
+        {update,
+            fuin_leaf_node:sign(
+                Suite, SignatureKey, maps:merge(Mine#{source := update}, Change), Binding
+            )}
+    end,
+    Commit = fun(Proposals) ->
+        forged(B, {commit, #{proposals => [{proposal, P} || P <- Proposals], path => undefined}})
+    end,
+    {KeyPackage, _} = member(Suite, ~"d"),
+    [
+        ?_assertEqual({error, confirmation_tag}, fuin_group:handle(A, Commit([Psk]), Known)),
+        ?_assertEqual(
+            {error, confirmation_tag}, fuin_group:handle(A, Commit([{add, KeyPackage}]), #{})
+        )
+    ] ++
+        [
+            ?_assertEqual({error, Reason}, fuin_group:handle(A, Commit(Proposals), Known))
+         || {Reason, Proposals} <- [
+                {path, []},
+                {path, [{remove, 2}]},
+                {path, [{group_context_extensions, []}]},
+                {proposals, [Psk, Psk]},
+                {proposals, [{remove, 1}]},
+                {proposals, [{remove, 2}, {remove, 2}]},
+                {proposals, [{remove, 9}]},
+                {proposals, [Update(#{encryption_key => Fresh}, {~"group", 1})]},
+                {proposals, [{group_context_extensions, []}, {group_context_extensions, []}]},
+                {unsupported, [{external_init, ~"kem output"}]},
+                {unsupported, [
+                    {reinit, #{
+                        group_id => ~"next", version => 1, cipher_suite => 1, extensions => []
+                    }}
+                ]},
+                {psk, [{psk, {external, ~"id", ~"short"}}]},
+                {psk, [{psk, {external, ~"unknown", Nonce}}]},
+                {psk, [{psk, {resumption, application, ~"group", 9, Nonce}}]},
+                {psk, [{psk, {resumption, application, ~"other", 1, Nonce}}]},
+                {psk, [{psk, {resumption, reinit, ~"group", 1, Nonce}}]},
+                {psk, [{psk, {resumption, branch, ~"group", 1, Nonce}}]},
+                {extensions, [{group_context_extensions, [{16#F000, <<>>}]}]},
+                {signature, [{add, KeyPackage#{leaf_node := Mine}}]},
+                {source, [{add, KeyPackage#{leaf_node := Mine#{source := update}}}]}
+            ]
+        ] ++
+        [
+            ?_assertEqual(
+                {error, unknown_proposal},
+                fuin_group:handle(
+                    A,
+                    forged(
+                        B, {commit, #{proposals => [{reference, ~"nothing"}], path => undefined}}
+                    ),
+                    #{}
+                )
+            )
+        ] ++
+        [
+            begin
+                {ok, {proposal, 1, Ref}, Waiting} = fuin_group:handle(
+                    A, forged(B, Proposal), #{}
+                ),
+                [
+                    ?_assertMatch({ok, #{dropped := [Ref]}, _}, fuin_group:commit(Waiting, #{})),
+                    ?_assertEqual(
+                        {error, Reason},
+                        fuin_group:handle(
+                            Waiting,
+                            forged(
+                                maps:get(~"c", Three),
+                                {commit, #{proposals => [{reference, Ref}], path => undefined}}
+                            ),
+                            #{}
+                        )
+                    )
+                ]
+            end
+         || {Reason, Proposal} <- [
+                {proposals, {proposal, Update(#{}, {~"group", 1})}},
+                {signature, {proposal, Update(#{encryption_key => Fresh}, {~"group", 2})}},
+                {signature, {proposal, Update(#{encryption_key => Fresh}, {~"other", 1})}},
+                {invalid_key, {proposal, Update(#{encryption_key => ~"short"}, {~"group", 1})}},
+                {credential,
+                    {proposal,
+                        Update(
+                            #{encryption_key => Fresh, credential => {x509, [~"certificate"]}},
+                            {~"group", 1}
+                        )}},
+                {extensions,
+                    {proposal,
+                        Update(
+                            #{encryption_key => Fresh, extensions => [{16#F000, <<>>}]},
+                            {~"group", 1}
+                        )}}
+            ]
+        ] ++
+        [
+            begin
+                {ok, {proposal, 1, _}, Ready} = fuin_group:handle(
+                    A, forged(B, {proposal, Update(#{encryption_key => Fresh}, {~"group", 1})}), #{}
+                ),
+                ?_assertMatch({ok, #{dropped := []}, _}, fuin_group:commit(Ready, #{}))
+            end
+        ].
+
+%% The example in the README, as it stands there.
+readme_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    Forever = {0, 16#FFFFFFFFFFFFFFFF},
+    {AliceKp, AlicePriv} = fuin_key_package:new(
+        Suite, fuin_suite:key_pair(Suite), ~"alice", Forever
+    ),
+    {BobKp, BobPriv} = fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"bob", Forever),
+    {ok, Alice0} = fuin_group:create(Suite, ~"a group id", AliceKp, AlicePriv, #{}),
+    {ok, #{welcome := {welcome, Welcome}}, Waiting} =
+        fuin_group:commit(Alice0, #{proposals => [{add, BobKp}]}),
+    {ok, Alice1} = fuin_group:merge(Waiting),
+    {ok, Bob1} = fuin_group:join(Welcome, BobKp, BobPriv, #{}),
+    {ok, Message, _Alice2} = fuin_group:seal(Alice1, ~"hello", #{}),
+    ?assertMatch({ok, {application, 0, ~"hello"}, _}, fuin_group:handle(Bob1, Message, #{})).
+
+%% What waits and cannot be committed is left out, and the group goes on,
+%% section 12.2. Each case: who commits, what was proposed and by whom, how
+%% many proposals the commit names and what the others make of it.
+dropped_test_() ->
+    {Suite, Alone} = created(1, #{max_leaves => 4}),
+    Three = #{~"b" := B} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    {_, Stranger} = fuin_suite:key_pair(Suite),
+    {Unsigned, _} = fuin_key_package:new(
+        Suite, {element(1, fuin_suite:key_pair(Suite)), Stranger}, ~"x", {0, 1 bsl 40}
+    ),
+    Pair = fuin_suite:key_pair(Suite),
+    {Twin, _} = fuin_key_package:new(Suite, Pair, ~"d", {0, 1 bsl 40}),
+    {Other, _} = fuin_key_package:new(Suite, Pair, ~"d", {0, 1 bsl 40}),
+    Nowhere = {forged, forged(B, {proposal, {remove, 9}})},
+    #{signature_key := Private, tree := Tree} = groups_inside(maps:get(~"c", Three)),
+    {ok, #{signature_key := Public}} = fuin_tree:member(Tree, 2),
+    {Again, _} = fuin_key_package:new(Suite, {Public, Private}, ~"c", {0, 1 bsl 40}),
+    {Fifth, _} = member(Suite, ~"e"),
+    [
+        {Title, ?_test(went(Three, Who, Proposed, Named, Events))}
+     || {Title, Who, Proposed, Named, Events} <- [
+            {"a Remove wins the leaf from an Update", ~"a", [{~"c", update}, {~"b", {remove, 2}}],
+                1, [{commit, 0}, {removed, 0}]},
+            {"and in the other order", ~"a", [{~"b", {remove, 2}}, {~"c", update}], 1, [
+                {commit, 0}, {removed, 0}
+            ]},
+            {"two Removes of one leaf", ~"c", [{~"a", {remove, 1}}, {~"c", {remove, 1}}], 1, [
+                {commit, 2}, {removed, 2}
+            ]},
+            {"a Remove of the one who commits", ~"a", [{~"b", {remove, 0}}], 0, [
+                {commit, 0}, {commit, 0}
+            ]},
+            {"a Remove of a leaf nobody is at", ~"a", [Nowhere], 0, [{commit, 0}, {commit, 0}]},
+            {"two Updates from one member", ~"a", [{~"c", update}, {~"c", update}], 1, [
+                {commit, 0}, {commit, 0}
+            ]},
+            {"a key package that does not check", ~"a",
+                [{forged, forged(B, {proposal, {add, Unsigned}})}, {~"c", {remove, 1}}], 1, [
+                    {commit, 0}, {removed, 0}
+                ]},
+            {"a PSK the one who commits does not hold", ~"a",
+                [{~"b", {psk, ~"unknown"}}, {~"b", {extensions, []}}], 1, [
+                    {commit, 0}, {commit, 0}
+                ]},
+            {"two sets of extensions", ~"a",
+                [{~"b", {extensions, []}}, {~"c", {extensions, [{5, <<>>}]}}], 1, [
+                    {commit, 0}, {commit, 0}
+                ]},
+            {"two key packages of one client", ~"a",
+                [{~"b", {add, Twin}}, {~"c", {add, Other}}, {~"b", {remove, 2}}, {~"c", update}], 2,
+                [{commit, 0}, {removed, 0}]},
+            {"a member who is removed and comes back, and a PSK nobody holds", ~"a",
+                [{~"b", {remove, 2}}, {~"a", {add, Again}}, {~"b", {psk, ~"unknown"}}], 2, [
+                    {commit, 0}, {removed, 0}
+                ]},
+            {"more new members than there is room for", ~"a",
+                [{~"b", {add, Twin}}, {~"c", {add, Fifth}}, {~"b", {psk, ~"unknown"}}], 1, [
+                    {commit, 0}, {commit, 0}
+                ]},
+            {"nothing wrong", ~"b", [{~"c", update}, {~"a", {add, Twin}}], 2, [
+                {commit, 1}, {commit, 1}
+            ]}
+        ]
+    ].
+
+went(Groups0, Who, Proposed, Named, Events) ->
+    Public = #{wire => public_message},
+    Groups = spread(Groups0, Proposed),
+    {ok, #{commit := Commit, dropped := Dropped}, Staged} = fuin_group:commit(
+        maps:get(Who, Groups), Public
+    ),
+    {public_message, #{content := #{content := {commit, #{proposals := Proposals}}}}} = Commit,
+    {ok, Mine} = fuin_group:merge(Staged),
+    Others = [
+        fuin_group:handle(Group, wire(Commit), #{})
+     || Name := Group <- Groups, Name =/= Who
+    ],
+    ?assertEqual(Events, lists:sort([Event || {ok, Event, _} <- Others])),
+    ?assertEqual(Named, length(Proposals)),
+    ?assertEqual(length(Proposed), Named + length(Dropped)),
+    agreed(
+        maps:from_list(
+            [{0, Mine} | lists:enumerate(1, [Next || {ok, {commit, _}, Next} <- Others])]
+        )
+    ).
+
+spread(Groups, []) ->
+    Groups;
+spread(Groups, [{forged, Message} | Rest]) ->
+    spread(#{Name => heard(Group, [Message]) || Name := Group <- Groups}, Rest);
+spread(Groups, [{Who, Proposal} | Rest]) ->
+    spread(proposed_by(Groups, Who, Proposal, #{wire => public_message}), Rest).
+
+heard(Group, []) ->
+    Group;
+heard(Group, [Message | Rest]) ->
+    {ok, {proposal, _, _}, Next} = fuin_group:handle(Group, Message, #{}),
+    heard(Next, Rest).
+
+%% A member who is removed is told so, also when it lacks a PSK of the commit
+%% or the Remove came by reference.
+removed_test() ->
+    Known = #{psks => #{~"id" => ~"a pre-shared key"}},
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A, ~"b" := B, ~"c" := C} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    {ok, #{commit := Commit}, _} = fuin_group:commit(A, Known#{
+        wire => public_message, proposals => [{remove, 2}, {psk, ~"id"}]
+    }),
+    ?assertMatch({ok, {removed, 0}, _}, fuin_group:handle(C, wire(Commit), #{})),
+    ?assertEqual({error, psk}, fuin_group:handle(B, wire(Commit), #{})),
+    ?assertMatch({ok, {commit, 0}, _}, fuin_group:handle(B, wire(Commit), Known)),
+    {ok, Proposal, _} = fuin_group:propose(B, {remove, 2}, #{wire => public_message}),
+    {ok, #{commit := ByRef}, _} = fuin_group:commit(heard(A, [wire(Proposal)]), #{}),
+    ?assertMatch(
+        {ok, {removed, 0}, _}, fuin_group:handle(heard(C, [wire(Proposal)]), wire(ByRef), #{})
+    ),
+    ?assertEqual({error, unknown_proposal}, fuin_group:handle(C, wire(ByRef), #{})).
+
+%% The private keys must be the ones the key package names, both of them.
+owned_test() ->
+    {Suite, #{~"a" := A}} = created(1, #{}),
+    {KeyPackage, Private} = member(Suite, ~"b"),
+    {_, #{signature := Signature, encryption := Encryption}} = member(Suite, ~"c"),
+    ?assertEqual(
+        {error, not_for_me},
+        fuin_group:create(Suite, ~"g", KeyPackage, Private#{signature := Signature}, #{})
+    ),
+    ?assertEqual(
+        {error, not_for_me},
+        fuin_group:create(Suite, ~"g", KeyPackage, Private#{encryption := Encryption}, #{})
+    ),
+    {ok, #{welcome := {welcome, Welcome}}, _} = fuin_group:commit(A, #{
+        proposals => [{add, KeyPackage}]
+    }),
+    ?assertEqual(
+        {error, not_for_me},
+        fuin_group:join(Welcome, KeyPackage, Private#{signature := Signature}, #{})
+    ),
+    ?assertEqual(
+        {error, not_for_me},
+        fuin_group:join(Welcome, KeyPackage, Private#{encryption := Encryption}, #{})
+    ),
+    ?assertMatch({ok, _}, fuin_group:join(Welcome, KeyPackage, Private, #{})).
+
+%% A leaf stays in the tree after the key package it came in has run out.
+outlived_test() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A, ~"b" := B} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    Late = 1 bsl 41,
+    {ok, #{commit := Commit}, _} = fuin_group:commit(A, #{
+        now => Late, wire => public_message, proposals => [{extensions, []}]
+    }),
+    ?assertMatch({ok, {commit, 0}, _}, fuin_group:handle(B, wire(Commit), #{now => Late})),
+    {KeyPackage, _} = member(Suite, ~"c"),
+    ?assertEqual(
+        {error, lifetime}, fuin_group:commit(A, #{now => Late, proposals => [{add, KeyPackage}]})
+    ),
+    {ok, #{commit := Add}, _} = fuin_group:commit(A, #{
+        wire => public_message, proposals => [{add, KeyPackage}]
+    }),
+    ?assertEqual({error, lifetime}, fuin_group:handle(B, wire(Add), #{now => Late})),
+    ?assertMatch({ok, {commit, 0}, _}, fuin_group:handle(B, wire(Add), #{})).
+
+%% A Welcome that someone made up, one way to be wrong at a time.
+-spec made_up(fuin_group:t(), fuin_wire:key_package(), dynamic(), binary() | undefined) ->
+    fuin_wire:welcome().
+made_up(Group, KeyPackage, Change, PathSecret) ->
+    #{suite := Suite, context := Context, tree := Tree, me := Me, tag := Tag} =
+        Inside = groups_inside(Group),
+    SignatureKey = maps:get(signature_key, maps:merge(Inside, Change)),
+    GroupInfo = maps:merge(
+        #{
+            group_context => maps:merge(Context, maps:get(context, Change, #{})),
+            extensions => [{2, fuin_encode:ratchet_tree(fuin_tree:to_nodes(Tree))}],
+            confirmation_tag => Tag,
+            signer => Me,
+            signature => <<>>
+        },
+        maps:with([signer, extensions], Change)
+    ),
+    fuin_welcome:seal(
+        Suite,
+        fuin_welcome:sign(Suite, SignatureKey, GroupInfo),
+        crypto:strong_rand_bytes(32),
+        fuin_key_schedule:psk_secret(Suite, []),
+        [],
+        [{KeyPackage, PathSecret}]
+    ).
+
+join_test_() ->
+    {Suite, Alone} = created(1, #{}),
+    {KeyPackage, Private} = member(Suite, ~"b"),
+    {Other, Unrelated} = member(Suite, ~"c"),
+    {ok, _, Staged} = fuin_group:commit(maps:get(~"a", Alone), #{
+        proposals => [{add, KeyPackage}]
+    }),
+    {ok, A} = fuin_group:merge(Staged),
+    {_, Stranger} = fuin_suite:key_pair(Suite),
+    Required =
+        {3,
+            fuin_encode:required_capabilities(#{
+                extensions => [], proposals => [], credentials => [2]
+            })},
+    #{tree := Tree} = groups_inside(A),
+    [{leaf, Leaf} | Nodes] = fuin_tree:to_nodes(Tree),
+    Unsigned = [{leaf, Leaf#{signature := binary:copy(<<1>>, 64)}} | Nodes],
+    {ok, Spoiled} = fuin_tree:from_nodes(Unsigned),
+    [
+        ?_assertEqual(
+            {error, Reason},
+            fuin_group:join(made_up(A, KeyPackage, Change, PathSecret), KeyPackage, Private, #{})
+        )
+     || {Reason, Change, PathSecret} <- [
+            {signature,
+                #{
+                    extensions => [{2, fuin_encode:ratchet_tree(Unsigned)}],
+                    context => #{tree_hash => fuin_tree:hash(Suite, Spoiled)}
+                },
+                undefined},
+            {confirmation_tag, #{}, undefined},
+            {path_secret, #{}, crypto:strong_rand_bytes(32)},
+            {path_secret, #{}, ~"short"},
+            {cipher_suite, #{context => #{cipher_suite => 3}}, undefined},
+            {extensions, #{context => #{extensions => [{16#F000, <<>>}]}}, undefined},
+            {extensions, #{context => #{extensions => [{2, <<>>}]}}, undefined},
+            {capabilities, #{context => #{extensions => [Required]}}, undefined},
+            {tree_hash, #{context => #{tree_hash => binary:copy(<<0>>, 32)}}, undefined},
+            {signer, #{signer => 5}, undefined},
+            {signer, #{signer => 1 bsl 31}, undefined},
+            {signature, #{signer => 1}, undefined},
+            {signature, #{signature_key => Stranger}, undefined},
+            {no_tree, #{extensions => []}, undefined},
+            {malformed, #{extensions => [{2, ~"not a tree"}]}, undefined}
+        ]
+    ] ++
+        [
+            ?_assertEqual(
+                {error, not_a_member},
+                fuin_group:join(made_up(A, Other, #{}, undefined), Other, Unrelated, #{})
+            ),
+            ?_assertEqual(
+                {error, cipher_suite},
+                fuin_group:join(
+                    made_up(A, KeyPackage, #{}, undefined),
+                    KeyPackage#{cipher_suite := 99},
+                    Private,
+                    #{}
+                )
+            )
+        ].
+
+%% A commit whose new leaf is not one a commit may carry.
+path_leaf_test() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A, ~"b" := B} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    #{tree := Tree, keys := Keys, me := Me, signature_key := SignatureKey, context := Context} =
+        groups_inside(B),
+    {ok, Mine} = fuin_tree:member(Tree, Me),
+    #{epoch := Epoch} = Context,
+    #{path := Path} = fuin_treekem:encap(
+        Suite,
+        Tree,
+        Keys,
+        Me,
+        Mine#{credential := {x509, [~"certificate"]}},
+        SignatureKey,
+        Context#{epoch := Epoch + 1, tree_hash := <<>>},
+        []
+    ),
+    ?assertEqual(
+        {error, credential},
+        fuin_group:handle(A, forged(B, {commit, #{proposals => [], path => Path}}), #{})
+    ).
+
+%% An option that the call does not take is an error, not a thing ignored.
+option_test_() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    {KeyPackage, Private} = member(Suite, ~"c"),
+    {ok, #{welcome := {welcome, Welcome}}, _} = fuin_group:commit(A, #{
+        proposals => [{add, KeyPackage}]
+    }),
+    {ok, Message, _} = fuin_group:seal(A, ~"data", #{}),
+    [
+        ?_assertEqual(badarg, fuin_vectors:bare(fuin_group, Function, Args))
+     || {Function, Args} <- [
+            {create, [Suite, ~"group", KeyPackage, Private, #{psks => #{}}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{tree => []}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{max_leaves => infinity}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{max_leaves => 0}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{max_leaves => 1 bsl 32 + 1}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{max_proposals => infinity}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{max_proposals => 0}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{kept_epochs => infinity}]},
+            {create, [Suite, ~"group", KeyPackage, Private, #{kept_epochs => 0}]},
+            {join, [Welcome, KeyPackage, Private, #{max_leaves => 1.5}]},
+            {join, [Welcome, KeyPackage, Private, #{now => 1}]},
+            {join, [Welcome, KeyPackage, Private, #{extensions => []}]},
+            {handle, [A, Message, #{wire => public_message}]},
+            {handle, [A, Message, #{tree => []}]},
+            {propose, [A, update, #{psks => #{}}]},
+            {propose, [A, update, #{path => true}]},
+            {commit, [A, #{tree => []}]},
+            {commit, [A, #{extensions => []}]},
+            {commit, [A, #{max_leaves => 4}]},
+            {seal, [A, ~"data", #{wire => public_message}]},
+            {seal, [A, ~"data", #{now => 1}]},
+            {discard, [not_a_group]}
+        ]
+    ].
+
+%% Many epochs of whatever comes: members propose at random, one of them
+%% commits with more of its own, some are removed and some join, and after
+%% every commit all who are in the group agree on it and can talk. The choices
+%% are the same on every run, the keys are not.
+soak_test_() ->
+    [
+        {timeout, 600,
+            {integer_to_list(Id), fun() ->
+                _ = rand:seed(exsss, {Id, 2, 3}),
+                {Suite, Alone} = created(Id, #{}),
+                soaked(Suite, Alone, 1, Rounds)
+            end}}
+     || {Id, Rounds} <- [{1, 150}, {2, 20}, {3, 60}, {4, 30}, {5, 10}, {6, 30}, {7, 12}]
+    ].
+
+soaked(_, _, _, 0) ->
+    ok;
+soaked(Suite, Groups, Fresh, Left) ->
+    Known = #{psks => #{~"id" => ~"a pre-shared key"}},
+    {Groups1, Offered, Fresh1} = offered(Suite, Groups, #{}, Fresh, rand:uniform(4) - 1),
+    Who = pick(maps:keys(Groups1)),
+    {Inline, Offered1, Fresh2} = extra(Suite, Groups1, Who, Offered, Fresh1),
+    {ok, #{commit := Commit, welcome := Welcome}, Staged} = fuin_group:commit(
+        maps:get(Who, Groups1),
+        Known#{wire => format(), path => rand:uniform(2) =:= 1, proposals => Inline}
+    ),
+    {ok, Mine} = fuin_group:merge(Staged),
+    Results = [
+        {Name, fuin_group:handle(Group, wire(Commit), Known)}
+     || Name := Group <- Groups1, Name =/= Who
+    ],
+    ?assertEqual([], [{Name, Reason} || {Name, {error, Reason}} <- Results]),
+    Stayed = #{Name => Next || {Name, {ok, {commit, _}, Next}} <- Results},
+    Groups2 = maps:merge(Stayed#{Who => Mine}, entered(Welcome, Offered1, Known)),
+    ?assertEqual(map_size(Groups2), length(fuin_group:members(Mine))),
+    agreed(Groups2),
+    soaked(Suite, said(Groups2, pick(maps:keys(Groups2)), ~"soak"), Fresh2, Left - 1).
+
+pick(List) ->
+    lists:nth(rand:uniform(length(List)), List).
+
+format() ->
+    pick([public_message, private_message]).
+
+%% Some members propose something.
+offered(_, Groups, Offered, Fresh, 0) ->
+    {Groups, Offered, Fresh};
+offered(Suite, Groups, Offered, Fresh, Left) ->
+    Names = maps:keys(Groups),
+    {Proposal, Offered1, Fresh1} =
+        case rand:uniform(5) of
+            1 ->
+                {update, Offered, Fresh};
+            2 ->
+                {{remove, fuin_group:me(maps:get(pick(Names), Groups))}, Offered, Fresh};
+            3 when map_size(Groups) < 10 ->
+                Name = <<"n", (integer_to_binary(Fresh))/binary>>,
+                {KeyPackage, Private} = member(Suite, Name),
+                {{add, KeyPackage}, Offered#{Name => {KeyPackage, Private}}, Fresh + 1};
+            4 ->
+                {{resumption, fuin_group:epoch(maps:get(pick(Names), Groups))}, Offered, Fresh};
+            _ ->
+                {{psk, ~"id"}, Offered, Fresh}
+        end,
+    Proposed = proposed_by(Groups, pick(Names), Proposal, #{
+        wire => format(), psks => #{~"id" => ~"a pre-shared key"}
+    }),
+    offered(Suite, Proposed, Offered1, Fresh1, Left - 1).
+
+%% What the one who commits adds of its own: at most one new member and at
+%% most one removal.
+extra(Suite, Groups, Who, Offered, Fresh) ->
+    Others = [fuin_group:me(Group) || Name := Group <- Groups, Name =/= Who],
+    Removal =
+        case {rand:uniform(3), Others} of
+            {1, [_ | _]} -> [{remove, pick(Others)}];
+            {_, _} -> []
+        end,
+    case rand:uniform(2) =:= 1 andalso map_size(Groups) < 10 of
+        true ->
+            Name = <<"n", (integer_to_binary(Fresh))/binary>>,
+            {KeyPackage, Private} = member(Suite, Name),
+            {[{add, KeyPackage} | Removal], Offered#{Name => {KeyPackage, Private}}, Fresh + 1};
+        false ->
+            {Removal, Offered, Fresh}
+    end.
+
+%% Those of the ones on offer that the commit took in.
+entered(undefined, _, _) ->
+    #{};
+entered(Welcome, Offered, Known) ->
+    {welcome, Sealed} = wire(Welcome),
+    maps:from_list([
+        {Name, Group}
+     || Name := {KeyPackage, Private} <- Offered,
+        {ok, Group} <- [taken_in(Sealed, KeyPackage, Private, Known)]
+    ]).
+
+taken_in(Welcome, KeyPackage, Private, Known) ->
+    case fuin_group:join(Welcome, KeyPackage, Private, Known) of
+        {ok, Group} -> {ok, Group};
+        {error, not_for_me} -> none
+    end.
+
+%% Of two Updates from one member the later is the one to commit, section
+%% 12.2.
+latest_test() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A, ~"c" := C} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    Public = #{wire => public_message},
+    {ok, Early, C1} = fuin_group:propose(C, update, Public),
+    {ok, Late, C2} = fuin_group:propose(C1, update, Public),
+    {ok, {proposal, 2, First}, A1} = fuin_group:handle(A, wire(Early), #{}),
+    {ok, {proposal, 2, _}, A2} = fuin_group:handle(A1, wire(Late), #{}),
+    {ok, #{commit := Commit, dropped := Dropped}, _} = fuin_group:commit(A2, Public),
+    ?assertEqual([First], Dropped),
+    ?assertMatch({ok, {commit, 0}, _}, fuin_group:handle(C2, wire(Commit), #{})).
+
+%% What a member will not send.
+unsent_test_() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    {KeyPackage, Mine} = member(Suite, ~"c"),
+    {_, Stranger} = fuin_suite:key_pair(Suite),
+    {Unsigned, _} = fuin_key_package:new(
+        Suite, {element(1, fuin_suite:key_pair(Suite)), Stranger}, ~"x", {0, 1 bsl 40}
+    ),
+    #{leaf_node := Leaf} = KeyPackage,
+    Twice = KeyPackage#{leaf_node := Leaf#{extensions := [{16#F000, <<>>}, {16#F000, <<>>}]}},
+    [
+        [
+            ?_assertEqual({error, Reason}, fuin_group:propose(A, Proposal, #{})),
+            ?_assertEqual({error, Reason}, fuin_group:commit(A, #{proposals => [Proposal]}))
+        ]
+     || {Reason, Proposal} <- [
+            {malformed, {extensions, [{5, <<>>}, {5, <<>>}]}},
+            {malformed, {extensions, [{3, <<0, 0, 0>>}, {3, <<0, 0, 0>>}]}},
+            {extensions, {extensions, [{7, <<>>}]}},
+            {proposals, {remove, 9}},
+            {signature, {add, Unsigned}},
+            {malformed, {add, Twice}}
+        ]
+    ] ++
+        [
+            ?_assertEqual(
+                {error, lifetime},
+                fuin_group:propose(A, {add, KeyPackage}, #{now => 1 bsl 41})
+            ),
+            ?_assertMatch({ok, _, _}, fuin_group:propose(A, {add, KeyPackage}, #{now => 5})),
+            ?_assertEqual(
+                {error, malformed},
+                fuin_group:commit(A, #{
+                    proposals => [{remove, 1}, {extensions, [{5, <<>>}, {5, <<>>}]}]
+                })
+            ),
+            ?_assertEqual(
+                {error, extensions},
+                fuin_group:create(Suite, ~"g", KeyPackage, Mine, #{
+                    extensions => [{5, <<>>}, {5, <<>>}]
+                })
+            )
+        ].
+
+%% A member who is removed still checks what it can of the commit that
+%% removes it: that there is a path, and that the leaf in it is the sender's.
+leaving_test_() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"b" := B, ~"c" := C} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    #{tree := Tree, keys := Keys, me := Me, signature_key := SignatureKey, context := Context} =
+        groups_inside(B),
+    {ok, Mine} = fuin_tree:member(Tree, Me),
+    #{epoch := Epoch} = Context,
+    Pathed = fun(Template) ->
+        #{path := Path} = fuin_treekem:encap(
+            Suite,
+            fuin_tree:remove(Tree, 2),
+            Keys,
+            Me,
+            Template,
+            SignatureKey,
+            Context#{epoch := Epoch + 1, tree_hash := <<>>},
+            []
+        ),
+        Path
+    end,
+    Good = #{leaf_node := Leaf} = Pathed(Mine),
+    Removal = fun(Path) ->
+        forged(B, {commit, #{proposals => [{proposal, {remove, 2}}], path => Path}})
+    end,
+    [
+        ?_assertMatch({ok, {removed, 1}, _}, fuin_group:handle(C, Removal(Good), #{})),
+        ?_assertEqual({error, path}, fuin_group:handle(C, Removal(undefined), #{})),
+        ?_assertEqual(
+            {error, credential},
+            fuin_group:handle(
+                C, Removal(Pathed(Mine#{credential := {x509, [~"certificate"]}})), #{}
+            )
+        ),
+        ?_assertEqual(
+            {error, signature},
+            fuin_group:handle(
+                C, Removal(Good#{leaf_node := Leaf#{signature := binary:copy(<<1>>, 64)}}), #{}
+            )
+        ),
+        ?_assertEqual(
+            {error, source},
+            fuin_group:handle(C, Removal(Good#{leaf_node := Mine}), #{})
+        )
+    ].
+
+%% What the defaults are, and what a group is like right after it is made.
+defaults_test_() ->
+    {Suite, #{~"a" := A0}} = created(1, #{}),
+    {KeyPackage, Private} = member(Suite, ~"b"),
+    {ok, #{welcome := {welcome, Welcome}}, Staged} = fuin_group:commit(A0, #{
+        proposals => [{add, KeyPackage}], path => false
+    }),
+    {ok, A1} = fuin_group:merge(Staged),
+    {ok, B1} = fuin_group:join(Welcome, KeyPackage, Private, #{}),
+    {ok, #{commit := Commit}, _} = fuin_group:commit(B1, #{wire => public_message}),
+    Full = filled(A1, 1024),
+    Four = epochs(#{~"a" => A0}, 4),
+    Old = maps:get(~"a", Four),
+    Sized = fun(Opts) ->
+        {ok, {private_message, #{ciphertext := Ciphertext}}, _} = fuin_group:seal(
+            A1, ~"data", Opts
+        ),
+        byte_size(Ciphertext)
+    end,
+    [
+        {"the first member holds the key of its first leaf",
+            ?_assertMatch({ok, {commit, 1}, _}, fuin_group:handle(A1, wire(Commit), #{}))},
+        {"a key package that has run out makes no group",
+            ?_assertEqual(
+                {error, lifetime},
+                fuin_group:create(Suite, ~"group", KeyPackage, Private, #{now => 1 bsl 41})
+            )},
+        {"1024 proposals and no more",
+            ?_assertEqual({error, too_many}, fuin_group:propose(Full, {psk, ~"more"}, #{}))},
+        {"four epochs and no more", [
+            ?_assertMatch({ok, _, _}, fuin_group:commit(Old, #{proposals => [{resumption, 1}]})),
+            ?_assertEqual(
+                {error, psk}, fuin_group:commit(Old, #{proposals => [{resumption, 0}]})
+            )
+        ]},
+        {"no padding", [
+            ?_assertEqual(Sized(#{padding => 0}), Sized(#{})),
+            ?_assertEqual(Sized(#{padding => 0}) + 7, Sized(#{padding => 7}))
+        ]}
+    ].
+
+epochs(Groups, 0) ->
+    Groups;
+epochs(Groups, Left) ->
+    {Next, undefined} = committed(Groups, ~"a", #{}),
+    epochs(Next, Left - 1).
+
+filled(Group, 0) ->
+    Group;
+filled(Group, Left) ->
+    {ok, _, Next} = fuin_group:propose(Group, {psk, integer_to_binary(Left)}, #{}),
+    filled(Next, Left - 1).
+
+%% New extensions bind every member, and not only the first.
+everyone_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {Plain, #{signature := SignatureKey} = Private} = member(Suite, ~"a"),
+    #{leaf_node := #{capabilities := Capabilities} = Leaf} = Plain,
+    Able = Plain#{
+        leaf_node := fuin_leaf_node:sign(
+            Suite, SignatureKey, Leaf#{capabilities := Capabilities#{proposals := [16#F000]}}, none
+        )
+    },
+    KeyPackage = Able#{
+        signature := fuin_crypto:sign_with_label(
+            Suite, SignatureKey, ~"KeyPackageTBS", fuin_encode:key_package_tbs(Able)
+        )
+    },
+    {ok, Group} = fuin_group:create(Suite, ~"group", KeyPackage, Private, #{}),
+    Asked =
+        {extensions, [
+            {3,
+                fuin_encode:required_capabilities(#{
+                    extensions => [], proposals => [16#F000], credentials => []
+                })}
+        ]},
+    ?assertMatch({ok, _, _}, fuin_group:commit(Group, #{proposals => [Asked]})),
+    #{~"a" := A} = joined(Suite, #{~"a" => Group}, ~"a", [~"b"], #{}),
+    ?assertEqual({error, capabilities}, fuin_group:commit(A, #{proposals => [Asked]})).
+
+%% A proposal that comes twice waits once, and a commit names it once.
+twice_test_() ->
+    {Suite, Alone} = created(1, #{max_leaves => 3}),
+    #{~"a" := A, ~"b" := B} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    {KeyPackage, _} = member(Suite, ~"c"),
+    {ok, Message, _} = fuin_group:propose(B, {add, KeyPackage}, #{wire => public_message}),
+    {ok, {proposal, 1, Ref}, Once} = fuin_group:handle(A, wire(Message), #{}),
+    {ok, {proposal, 1, Ref}, Twice} = fuin_group:handle(Once, wire(Message), #{}),
+    Named = fun(Proposals) ->
+        forged(B, {commit, #{proposals => Proposals, path => undefined}})
+    end,
+    [
+        ?_assertEqual(Once, Twice),
+        {"the same reference twice",
+            ?_assertEqual(
+                {error, proposals},
+                fuin_group:handle(Once, Named([{reference, Ref}, {reference, Ref}]), #{})
+            )},
+        {"a Remove of nobody",
+            ?_assertEqual(
+                {error, proposals}, fuin_group:handle(A, Named([{proposal, {remove, 9}}]), #{})
+            )},
+        {"a tree that would be wider than three leaves", [
+            ?_assertEqual(
+                {error, too_large}, fuin_group:commit(A, #{proposals => [{add, KeyPackage}]})
+            ),
+            ?_assertEqual(
+                {error, too_large}, fuin_group:handle(Once, Named([{reference, Ref}]), #{})
+            ),
+            ?_assertMatch({ok, #{dropped := [Ref]}, _}, fuin_group:commit(Once, #{})),
+            ?_assertMatch({ok, _, _}, fuin_group:commit(B, #{proposals => [{add, KeyPackage}]}))
+        ]}
+    ].
+
+%% A commit leaves out exactly the waiting proposals that cannot go in, and
+%% takes the rest.
+sifted_test_() ->
+    {Suite, Alone} = created(1, #{max_leaves => 4}),
+    Three = #{~"b" := B, ~"c" := C} = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    #{
+        context := #{group_id := GroupId},
+        tree := Tree,
+        signature_key := Private
+    } = groups_inside(C),
+    {ok, #{encryption_key := Held}} = fuin_tree:member(Tree, 1),
+    {ok, #{signature_key := Public} = Current} = fuin_tree:member(Tree, 2),
+    {Fresh, _} = fuin_hpke:derive_key_pair(Suite, crypto:strong_rand_bytes(fuin_suite:nh(Suite))),
+    Update = fun(Leaf) ->
+        Signed = fuin_leaf_node:sign(Suite, Private, Leaf#{source := update}, {GroupId, 2}),
+        {forged, forged(C, {proposal, {update, Signed}})}
+    end,
+    Claiming = Update(Current#{encryption_key := Fresh, extensions := [{16#F000, <<>>}]}),
+    Taken = Update(Current#{encryption_key := Held}),
+    {_, Stranger} = fuin_suite:key_pair(Suite),
+    {Unsigned, _} = fuin_key_package:new(
+        Suite, {element(1, fuin_suite:key_pair(Suite)), Stranger}, ~"x", {0, 1 bsl 40}
+    ),
+    {Again, _} = fuin_key_package:new(Suite, {Public, Private}, ~"c", {0, 1 bsl 40}),
+    {Short, _} = fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"s", {0, 100}),
+    {Fourth, _} = member(Suite, ~"d"),
+    {Fifth, _} = member(Suite, ~"e"),
+    Unknown = fuin_encode:required_capabilities(#{
+        extensions => [16#F000], proposals => [], credentials => []
+    }),
+    Known = #{psks => #{~"id" => ~"a pre-shared key"}},
+    {Wide, Lone} = created(1, #{max_leaves => 8}),
+    Two = joined(Wide, Lone, ~"a", [~"b"], #{}),
+    Many = [{add, element(1, member(Wide, <<"n", N>>))} || N <- lists:seq($1, $7)],
+    [
+        {Title, ?_test(sifted(Groups, Marked, Opts))}
+     || {Title, Groups, Marked, Opts} <- [
+            {"extensions a member cannot live with", Three,
+                [{{~"b", {extensions, [{3, Unknown}]}}, go}, {{~"c", {add, Fourth}}, stay}], #{}},
+            {"extensions of the one who commits", Three,
+                [{{~"b", {psk, ~"unknown"}}, go}, {{~"c", update}, stay}], #{
+                    proposals => [{extensions, [{5, <<>>}]}]
+                }},
+            {"an Update that claims more than its capabilities", Three,
+                [{Claiming, go}, {{~"b", {add, Fourth}}, stay}], #{}},
+            {"an Update with the key of another leaf", Three,
+                [{Taken, go}, {{~"b", {add, Fourth}}, stay}], #{}},
+            {"a key package signed with the key of a member", Three,
+                [{{~"b", {add, Again}}, go}, {{~"c", {add, Fourth}}, stay}], #{}},
+            {"a key package that does not check", Three,
+                [
+                    {{forged, forged(B, {proposal, {add, Unsigned}})}, go},
+                    {{~"c", {add, Fourth}}, stay}
+                ],
+                #{}},
+            {"a key package that has run out", Three,
+                [{{~"b", {add, Short}}, go}, {{~"c", update}, stay}], #{now => 200}},
+            {"an Update of the one who commits", Three,
+                [{{~"a", update}, go}, {{~"b", {add, Fourth}}, stay}], #{}},
+            {"a PSK that is held beside one that is not", Three,
+                [{{~"b", {psk, ~"id"}}, stay}, {{~"c", {psk, ~"unknown"}}, go}], Known},
+            {"no room beside the member the one who commits adds", Three,
+                [{{~"b", {add, Fifth}}, go}, {{~"c", update}, stay}], #{
+                    proposals => [{add, Fourth}]
+                }},
+            {"as many new members as there is room for", Two,
+                [{{~"b", Add}, stay} || Add <- lists:droplast(Many)] ++
+                    [{{~"b", lists:last(Many)}, go}],
+                #{}}
+        ]
+    ].
+
+sifted(Groups0, Marked, Opts) ->
+    {Groups, Left} = marked(Groups0, Marked, []),
+    {ok, #{commit := Commit, dropped := Dropped}, Staged} = fuin_group:commit(
+        maps:get(~"a", Groups), Opts#{wire => public_message}
+    ),
+    ?assertEqual(lists:sort(Left), lists:sort(Dropped)),
+    {ok, Mine} = fuin_group:merge(Staged),
+    Others =
+        #{
+            Name => begin
+                {ok, {commit, 0}, Next} = fuin_group:handle(Group, wire(Commit), handling(Opts)),
+                Next
+            end
+         || Name := Group <- Groups, Name =/= ~"a"
+        },
+    agreed(Others#{~"a" => Mine}).
+
+marked(Groups, [], Left) ->
+    {Groups, Left};
+marked(Groups, [{Sent, Mark} | Rest], Left) ->
+    {Ref, Groups1} = told(Groups, Sent),
+    case Mark of
+        stay -> marked(Groups1, Rest, Left);
+        go -> marked(Groups1, Rest, [Ref | Left])
+    end.
+
+%% A proposal reaches everyone, and this is the reference they know it by.
+told(Groups, {forged, Message}) ->
+    Heard = #{Name => fuin_group:handle(Group, Message, #{}) || Name := Group <- Groups},
+    [Ref | _] = [Ref || _ := {ok, {proposal, _, Ref}, _} <- Heard],
+    {Ref, #{Name => Next || Name := {ok, _, Next} <- Heard}};
+told(Groups, {Who, Proposal}) ->
+    {ok, Message, Mine} = fuin_group:propose(maps:get(Who, Groups), Proposal, #{
+        wire => public_message
+    }),
+    {Ref, Others} = told(maps:remove(Who, Groups), {forged, wire(Message)}),
+    {Ref, Others#{Who => Mine}}.
+
+%% A resumption PSK comes from no epoch before the newest member joined, who
+%% does not hold it. One that waits all the same is left out, and a commit
+%% that names it is refused.
+late_test() ->
+    {Suite, Alone} = created(1, #{}),
+    Two = #{~"b" := Before} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    Three = #{~"a" := A, ~"b" := B} = joined(Suite, Two, ~"b", [~"c"], #{}),
+    Nonce = crypto:strong_rand_bytes(fuin_suite:nh(Suite)),
+    Early = {psk, {resumption, application, ~"group", 1, Nonce}},
+    ?assertMatch({ok, _, _}, fuin_group:commit(Before, #{proposals => [{resumption, 1}]})),
+    ?assertEqual(
+        {error, psk},
+        fuin_group:handle(
+            A, forged(B, {commit, #{proposals => [{proposal, Early}], path => undefined}}), #{}
+        )
+    ),
+    sifted(
+        Three,
+        [{{forged, forged(B, {proposal, Early})}, go}, {{~"c", {resumption, 2}}, stay}],
+        #{}
+    ),
+    {Left, undefined} = committed(maps:remove(~"c", Three), ~"a", #{proposals => [{remove, 2}]}),
+    {Back, undefined} = committed(Left, ~"b", #{proposals => [{resumption, 1}]}),
+    ?assertEqual(4, fuin_group:epoch(maps:get(~"a", Back))).
+
+%% A new member holds no resumption PSK, so a commit made here does not both
+%% add a member and name one: the new member wins, unless the one who commits
+%% names the PSK itself.
+grown_test_() ->
+    {Suite, Alone} = created(1, #{}),
+    Three = joined(Suite, Alone, ~"a", [~"b", ~"c"], #{}),
+    {Fourth, _} = member(Suite, ~"d"),
+    {Fifth, _} = member(Suite, ~"e"),
+    Known = #{psks => #{~"id" => ~"a pre-shared key"}},
+    [
+        {Title, ?_test(sifted(Three, Marked, Opts))}
+     || {Title, Marked, Opts} <- [
+            {"a member who waits", [{{~"b", {resumption, 1}}, go}, {{~"c", {add, Fourth}}, stay}],
+                #{}},
+            {"a member the one who commits adds",
+                [{{~"b", {resumption, 1}}, go}, {{~"c", {psk, ~"id"}}, stay}], Known#{
+                    proposals => [{add, Fourth}]
+                }},
+            {"a PSK the one who commits names",
+                [{{~"b", {add, Fourth}}, go}, {{~"c", {add, Fifth}}, go}, {{~"c", update}, stay}],
+                #{proposals => [{resumption, 1}]}},
+            {"no new member", [{{~"b", {resumption, 1}}, stay}, {{~"c", {psk, ~"id"}}, stay}],
+                Known}
+        ]
+    ].
+
+%% A member drops the private key of a node that a Remove blanks and the path
+%% of the commit does not fill again.
+blanked_test() ->
+    {Suite, Alone} = created(1, #{}),
+    Four = joined(Suite, Alone, ~"a", [~"b", ~"c", ~"d"], #{}),
+    {Pathed, undefined} = committed(Four, ~"c", #{path => true}),
+    ?assert(is_map_key(5, maps:get(keys, groups_inside(maps:get(~"d", Pathed))))),
+    {ok, #{commit := Commit}, _} = fuin_group:commit(maps:get(~"a", Pathed), #{
+        proposals => [{remove, 2}]
+    }),
+    {ok, {commit, 0}, D} = fuin_group:handle(maps:get(~"d", Pathed), wire(Commit), #{}),
+    ?assertNot(is_map_key(5, maps:get(keys, groups_inside(D)))),
+    keyed(D).

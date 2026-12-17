@@ -36,7 +36,9 @@ the size of the input.
     group_context/1,
     group_info/1,
     group_secrets/1,
-    ratchet_tree/1
+    ratchet_tree/1,
+    ratchet_tree/2,
+    required_capabilities/1
 ]).
 
 -export_type([whole/1]).
@@ -99,6 +101,44 @@ copied(Secret) ->
 
 -spec ratchet_tree(binary()) -> whole(fuin_wire:ratchet_tree()).
 ratchet_tree(Bin) -> whole(read_ratchet_tree(Bin)).
+
+-doc """
+A tree of at most `Limit` nodes. A blank node is one byte, so the size of the
+input says little about the size of the tree, and this stops reading at the
+limit.
+""".
+-spec ratchet_tree(binary(), non_neg_integer()) ->
+    whole(fuin_wire:ratchet_tree()) | {error, too_large}.
+ratchet_tree(Bin, Limit) ->
+    case vec(Bin) of
+        {ok, Body, <<>>} -> limited(Body, Limit);
+        _ -> {error, malformed}
+    end.
+
+-spec limited(binary(), integer()) -> whole(fuin_wire:ratchet_tree()) | {error, too_large}.
+limited(<<>>, _) ->
+    {ok, []};
+limited(_, Left) when Left =< 0 ->
+    {error, too_large};
+limited(Bin, Left) ->
+    maybe
+        {ok, Node, Rest} ?= optional_node(Bin),
+        {ok, Nodes} ?= limited(Rest, Left - 1),
+        {ok, [Node | Nodes]}
+    else
+        {error, Reason} -> {error, Reason}
+    end.
+
+-spec required_capabilities(binary()) -> whole(fuin_wire:required()).
+required_capabilities(Bin0) ->
+    maybe
+        {ok, Extensions, Bin1} ?= numbers(16, Bin0),
+        {ok, Proposals, Bin2} ?= numbers(16, Bin1),
+        {ok, Credentials, <<>>} ?= numbers(16, Bin2),
+        {ok, #{extensions => Extensions, proposals => Proposals, credentials => Credentials}}
+    else
+        _ -> {error, malformed}
+    end.
 
 -spec whole(result(T)) -> whole(T).
 whole({ok, Value, <<>>}) -> {ok, Value};

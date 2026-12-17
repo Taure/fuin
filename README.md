@@ -4,8 +4,44 @@ Messaging Layer Security ([RFC 9420](https://www.rfc-editor.org/rfc/rfc9420)) in
 
 ## Status
 
-Pre-alpha. Nothing usable yet, and nothing here has been audited. Do not
-protect real traffic with it.
+Pre-alpha. It passes the working group's test vectors for all seven cipher
+suites, and it has not been audited or tried against another implementation
+over a wire. Do not protect real traffic with it.
+
+## Use
+
+```erlang
+{ok, Suite} = fuin_suite:find(1),
+Forever = {0, 16#FFFFFFFFFFFFFFFF},
+
+%% Each client publishes a key package and keeps the private half.
+{AliceKp, AlicePriv} = fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"alice", Forever),
+{BobKp, BobPriv} = fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"bob", Forever),
+
+%% Alice makes a group and adds Bob.
+{ok, Alice0} = fuin_group:create(Suite, ~"a group id", AliceKp, AlicePriv, #{}),
+{ok, #{welcome := {welcome, Welcome}}, Waiting} =
+    fuin_group:commit(Alice0, #{proposals => [{add, BobKp}]}),
+
+%% The delivery service took the commit, so Alice moves to the next epoch.
+{ok, Alice1} = fuin_group:merge(Waiting),
+{ok, Bob1} = fuin_group:join(Welcome, BobKp, BobPriv, #{}),
+
+%% They talk.
+{ok, Message, Alice2} = fuin_group:seal(Alice1, ~"hello", #{}),
+{ok, {application, 0, ~"hello"}, Bob2} = fuin_group:handle(Bob1, Message, #{}).
+```
+
+Every call that returns a group returns the one to go on with. The one that
+went in is used up: sending from it again uses a key twice.
+
+Nothing here knows the time. The lifetime of a key package is checked only by
+a call that is given `now`.
+
+A message is a term. `fuin_encode:message/1` and `fuin_decode:message/1` take
+it to and from the wire. What the group state does and what it leaves to the
+caller is in the `fuin_group` module doc and in
+[ADR 0003](docs/adr/0003-group-scope.md).
 
 ## Design
 
@@ -17,7 +53,8 @@ protect real traffic with it.
   [ADR 0002](docs/adr/0002-secret-handling.md) for what that means for
   forward secrecy.
 
-Scope and build order are in [ADR 0001](docs/adr/0001-scope.md).
+Build order is in [ADR 0001](docs/adr/0001-scope.md), scope in
+[ADR 0003](docs/adr/0003-group-scope.md).
 
 ## Tests
 
