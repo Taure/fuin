@@ -4,7 +4,8 @@ Date: 2026-12-17
 
 ## Status
 
-Proposed.
+Proposed. [ADR 0005](0005-resumption-after-remove.md) changed what point 6
+and the Consequences say of the two `all_together` scenarios: they run.
 
 ## Context
 
@@ -56,11 +57,14 @@ the runner and the scenarios.
    that need one of these are not fetched: `branch`, `external_join`,
    `external_proposals`, `reinit`, and `deep_random`, which is one scenario
    with external commits in it.
-6. **A scenario that is left out is left out by name.** `scenarios.escript`
-   holds the list, with the reason, and prints it on every run. A name in the
-   list that the scenario file does not have is an error. A run passes only
-   if every scenario that is left ran the number of times it should have and
-   none failed, so that a runner that ran nothing does not pass.
+6. **No scenario of a file that is fetched is left out.** Two script what
+   fuin refuses to do. `scenarios.escript` names them, with the members who
+   do it, and they run from a file of their own. A run of one must end with
+   the refusal, `psk`, if fuin is one of those members, and must pass if it
+   is none of them. A name in the list that no scenario file has is an
+   error. Every scenario must run the number of times it should, so that a
+   runner that ran nothing does not pass, and the runner must end the way
+   its runs did.
 7. **The client is a caller of the library like any other.** It passes the
    time, so lifetimes are checked. A commit is staged and merged when the
    runner says the commit went through. A proposal that the library leaves
@@ -82,10 +86,12 @@ the runner and the scenarios.
    as an artifact all the same.
 
 9. **Another implementation is a container of its own.** `run.sh openmls`
-   builds OpenMLS's interop client from a commit that
-   `peers/Dockerfile.openmls` names, with no file of the host in the build.
-   Compiling it runs code of every crate it depends on, so its sources are
-   fetched with network access and compiled without. It runs like the
+   builds OpenMLS's interop client, and `run.sh mls-rs` the one of mls-rs,
+   from a commit that its file in `peers/` names, with no file of the host
+   in the build but a lock file. mls-rs keeps none, so the one it is built
+   against was made here at that commit and is in the repository.
+   Compiling runs code of every crate that is depended on, so the sources
+   are fetched with network access and compiled without. It runs like the
    runner: read-only root, no capabilities, the same sealed network. The
    runner then hands the members of each scenario to the two clients in
    every way, on the suites the other one has. The check knows from the
@@ -104,25 +110,34 @@ the runner and the scenarios.
 ## Consequences
 
 fuin passes 14 of the working group's 16 scenarios in `welcome_join`,
-`application` and `commit`, and one scenario of our own.
+`application` and `commit`, and one scenario of our own. In the other two it
+refuses a part.
 
 - Against itself: on seven suites, with the handshake in the open and
-  encrypted. 210 runs.
+  encrypted. 210 runs pass, and 28 of the other two end with the refusal.
 - Against OpenMLS, at commit `3f6a474`: on suites 1, 2 and 3, which are the
-  ones its client has. 2208 runs, 2028 of them with both implementations in
-  the group, the rest with one alone. Every one passes, with either side
-  creating the group, committing, proposing and joining.
+  ones its client has. Of the 14 scenarios and our own, 2208 runs, 2028 of
+  them with both implementations in the group, the rest with one alone.
+  Every one passes, with either side creating the group, committing,
+  proposing and joining. Of the other two, 768 runs: 288 pass and 480 end
+  with the refusal.
+- Against mls-rs, at commit `fda695b`: on all seven suites. Of the 14
+  scenarios and our own, 5152 runs, 4732 of them with both implementations
+  in the group, and every one passes. Of the other two, 1792 runs: 672 pass
+  and 1120 end with the refusal.
 
-That is live interop through the working group's harness, with one other
-implementation and three suites. Suites 4 to 7 have run through the harness
-against fuin alone, and against ts-mls outside it.
+That is live interop through the working group's harness, with two other
+implementations, on every suite with one of them. It is what stage 9 of
+ADR 0001 asks for.
 
-The two scenarios left out, `all_together_alice_proposes` and
+The other two, `all_together_alice_proposes` and
 `all_together_bob_proposes`, name a resumption PSK of an epoch from before
 the newest members came in, in a commit that removes those members and adds
-others. ADR 0003 refuses that on both sides and says it is a thing to loosen
-if another implementation is found to send it. One is: OpenMLS proposes it,
-commits it and takes it from itself, and fuin refuses the commit with `psk`
-in every run where OpenMLS commits and fuin receives. The scenarios stay
-left out by name until ADR 0003 is changed, and `configs/together.json`
-covers the rest of what they do.
+others. ADR 0003 refused that on both sides and said it is a thing to loosen
+if another implementation is found to send it. One was: OpenMLS proposes it,
+commits it and takes it from itself, and fuin refused the commit with `psk`
+in every run where OpenMLS committed and fuin received. Since ADR 0005 fuin
+follows that commit. It still does not propose that PSK on its own, or
+commit it along with an Add, so a run in which fuin is the one to do either
+ends with `psk`. `configs/together.json` covers the rest of what the two
+scenarios do, with fuin in every place.

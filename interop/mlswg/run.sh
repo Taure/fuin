@@ -19,9 +19,15 @@ case $peer in
     openmls)
         clients=(-client fuin:50051 -client openmls:50051)
         suites=(1 2 3)
+        built=(Dockerfile.openmls)
+        ;;
+    mls-rs)
+        clients=(-client fuin:50051 -client mls-rs:50051)
+        suites=(1 2 3 4 5 6 7)
+        built=(Dockerfile.mls-rs mls-rs.Cargo.lock)
         ;;
     *)
-        echo "usage: run.sh [openmls]" >&2
+        echo "usage: run.sh [openmls | mls-rs]" >&2
         exit 2
         ;;
 esac
@@ -65,7 +71,7 @@ docker build --quiet -f "$here/Dockerfile.runner" -t "$runner" "$here" >/dev/nul
 # fetched with network access and compiled without, since compiling runs code
 # of every crate it depends on.
 if [ -n "$peer" ]; then
-    image="fuin-mlswg-$peer:$(sha256sum "$here/peers/Dockerfile.$peer" | cut -c1-12)"
+    image="fuin-mlswg-$peer:$(cat "${built[@]/#/$here/peers/}" | sha256sum | cut -c1-12)"
     docker build --quiet -f "$here/peers/Dockerfile.$peer" -t "$image" "$here/peers" >/dev/null
 fi
 
@@ -125,9 +131,11 @@ for suite in "${suites[@]}"; do
         ) >"$out/$run.result" 2>"$out/$run.log" || code=$?
         docker rm -f "$tag-runner" >/dev/null 2>&1 || true
         checked=0
+        # The runner ends with 1 when a run stopped, and some must: the check
+        # is given how it ended and says whether that is right.
         summary=$("$here/scenarios.escript" check "$config" "$out/$run.result" \
-            "$count" "$((${#clients[@]} / 2))" 2>&1) || checked=$?
-        if [ "$code" -eq 0 ] && [ "$checked" -eq 0 ]; then
+            "$count" "$((${#clients[@]} / 2))" "$code" 2>&1) || checked=$?
+        if [ "$checked" -eq 0 ]; then
             echo "$run: ok, $summary"
         else
             echo "$run: FAILED (runner $code, check $checked)"

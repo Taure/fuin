@@ -9,6 +9,7 @@ scenarios against it. See [ADR 0004](../../docs/adr/0004-interop-harness.md).
 ```sh
 interop/mlswg/run.sh            # fuin against itself, all seven suites
 interop/mlswg/run.sh openmls    # fuin against OpenMLS, suites 1 to 3
+interop/mlswg/run.sh mls-rs     # fuin against mls-rs, all seven suites
 ```
 
 It needs Docker. The results of each scenario file are in `run/`.
@@ -16,10 +17,16 @@ It needs Docker. The results of each scenario file are in `run/`.
 ## What runs
 
 Every scenario runs once with the handshake as PublicMessage and once as
-PrivateMessage. Against itself, on all seven cipher suites. Against
-[OpenMLS](https://github.com/openmls/openmls), on the three suites its
-interop client has, with the members of each scenario handed to the two
-clients in every way: 2208 runs, 2028 of them with both in the group.
+PrivateMessage. Against itself, on all seven cipher suites. Against another
+implementation, with the members of each scenario handed to the two clients
+in every way:
+
+- [OpenMLS](https://github.com/openmls/openmls), on the three suites its
+  interop client has: 2976 runs, 2772 of them with both in the group.
+- [mls-rs](https://github.com/awslabs/mls-rs), on all seven: 6944 runs, 6468
+  of them with both in the group.
+
+The scenario files:
 
 - `welcome_join`: joining from a Welcome, with and without an update path,
   with an external PSK, and with the ratchet tree sent beside the Welcome.
@@ -30,37 +37,48 @@ clients in every way: 2208 runs, 2028 of them with both in the group.
   external PSKs and resumption PSKs, by reference and by value.
 - `together`: our own. Add, Remove, Update, GroupContextExtensions and two
   external PSKs in one commit, then a message from the member who joined.
+- `refused`: `all_together_alice_proposes` and `all_together_bob_proposes`
+  from `commit`. One member proposes a resumption PSK from before two others
+  came in, and a commit removes those two, adds two more and names it. fuin
+  follows that commit when another sends it. It does not propose that PSK on
+  its own or commit it along with an Add: see ADR 0005. So a run passes if
+  the members who do that are not fuin, and must end with `psk` if one is.
+  Against OpenMLS 288 of the 768 runs pass and 480 end that way, against
+  mls-rs 672 and 1120 of 1792.
 
 ## What does not
 
-- `commit/all_together_alice_proposes` and `commit/all_together_bob_proposes`
-  name a resumption PSK of an epoch from before a member came in. fuin does
-  not propose one and refuses a commit that names one: see ADR 0003. OpenMLS
-  sends it, so here the two do not interoperate. The run prints both names.
 - `branch`, `external_join`, `external_proposals`, `reinit` and `deep_random`
   need external commits, ReInit, branching or proposals from outside the
   group. fuin refuses those and the client answers them as unimplemented.
 
 ## What it does not show
 
-Suites 4 to 7 through the harness against another implementation: OpenMLS's
-client has suites 1 to 3. A run in which no member is fuin is OpenMLS against
-itself. A failure there is printed as not fuin's, and fails the run all the
-same.
+Anything of the features fuin refuses. A run in which no member is fuin is
+the other implementation against itself. A failure there is printed as such,
+and fails the run all the same.
 
 ## Containment
 
 The runner is the working group's Go code and its dependencies, and OpenMLS
-is Rust code and its own.
+and mls-rs are Rust code and their own.
 
 - `fetch.sh` takes the runner, the protobuf file and the scenarios at a pinned
   commit and checks each file against a hash. None of it is in this
   repository, which carries no licence for it.
 - The runner is built in a container. Its Go modules are checked against
   `go.sum`. Two faults in how it pairs clients are fixed there, see ADR 0004.
-- OpenMLS is built in a container from the commit `peers/Dockerfile.openmls`
-  names. Its crates are fetched against `Cargo.lock` and compiled with no
-  network, since compiling runs their code.
+- OpenMLS and mls-rs are each built in a container from the commit its file
+  in `peers/` names. The crates are fetched against a lock file and compiled
+  with no network, since compiling runs their code. mls-rs keeps no lock
+  file, so `peers/mls-rs.Cargo.lock` is one made here at that commit.
+  `peers/lock.sh` makes it again and shows the difference. It is made again,
+  never edited: a lock file holds the build to the versions it names, and
+  does not say whether they are the ones to want.
+- A commit is named by its hash, and GitHub serves a commit of any fork under
+  the name of the repository it was forked from. Before a hash is changed,
+  `gh api repos/OWNER/REPO/compare/HASH...main --jq .status` must say
+  `identical` or `behind`.
 - Each runs with a read-only root, no capabilities, limits on memory and
   processes, and a network that holds the containers of the run and has no
   way out.

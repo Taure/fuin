@@ -1644,6 +1644,78 @@ late_test() ->
     {Back, undefined} = committed(Left, ~"b", #{proposals => [{resumption, 1}]}),
     ?assertEqual(4, fuin_group:epoch(maps:get(~"a", Back))).
 
+%% A commit that removes a member may name a resumption PSK from before that
+%% member came in: everyone who stays holds it. The newest of those who stay
+%% still sets the bound, and a proposal on its own is held to all of them.
+left_test() ->
+    {Suite, Alone} = created(1, #{}),
+    Two = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    Three = joined(Suite, Two, ~"b", [~"c"], #{}),
+    Four = #{~"a" := A, ~"b" := B, ~"c" := C} = joined(Suite, Three, ~"c", [~"d"], #{}),
+    Staying = maps:without([~"c", ~"d"], Four),
+    Both = [{remove, 2}, {remove, 3}, {resumption, 1}],
+    [
+        ?assertEqual({error, psk}, fuin_group:commit(A, #{proposals => Proposals}))
+     || Proposals <- [
+            [{resumption, 1}],
+            [{resumption, 2}],
+            [{remove, 2}, {resumption, 1}],
+            [{remove, 3}, {resumption, 1}],
+            [{remove, 2}, {resumption, 2}]
+        ]
+    ],
+    ?assertEqual({error, psk}, fuin_group:propose(A, {resumption, 1}, #{})),
+    {ok, #{commit := Commit}, _} = fuin_group:commit(A, #{proposals => Both}),
+    ?assertMatch({ok, {removed, 0}, _}, fuin_group:handle(C, wire(Commit), #{})),
+    {Left, undefined} = committed(Staying, ~"a", #{proposals => Both}),
+    ?assertEqual(4, fuin_group:epoch(maps:get(~"b", Left))),
+    {Last, undefined} = committed(maps:remove(~"d", Four), ~"b", #{
+        proposals => [{remove, 3}, {resumption, 2}]
+    }),
+    ?assertEqual(4, fuin_group:epoch(maps:get(~"c", Last))),
+    Nonce = crypto:strong_rand_bytes(fuin_suite:nh(Suite)),
+    Early = {forged, forged(B, {proposal, {psk, {resumption, application, ~"group", 1, Nonce}}})},
+    sifted(Staying, [{Early, stay}], #{proposals => [{remove, 2}, {remove, 3}]}),
+    sifted(Staying, [{Early, go}], #{proposals => [{remove, 3}]}),
+    sifted(Staying, [{{~"b", {remove, 2}}, stay}, {{~"b", {remove, 3}}, stay}, {Early, stay}], #{}),
+    sifted(Staying, [{{~"b", {remove, 3}}, stay}, {Early, stay}], #{proposals => [{remove, 2}]}),
+    sifted(Staying, [{{~"b", {remove, 3}}, stay}, {Early, go}], #{}),
+    {_, #{~"a" := Told}} = told(Staying, {~"b", {remove, 3}}),
+    ?assertEqual({error, psk}, fuin_group:commit(Told, #{proposals => [{resumption, 2}]})).
+
+%% One who commits a resumption PSK from before a member who stays is refused
+%% by every member who stays, whether or not that member holds it. The one
+%% who commits here has lost count of who came in when.
+strayed_test() ->
+    {Suite, Alone} = created(1, #{}),
+    Two = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    Three = joined(Suite, Two, ~"b", [~"c"], #{}),
+    #{~"a" := A, ~"b" := B, ~"c" := C, ~"d" := D} = joined(Suite, Three, ~"c", [~"d"], #{}),
+    Lost = (groups_inside(B))#{arrived := #{}},
+    {ok, #{commit := Commit}, _} = fuin_group:commit(Lost, #{
+        proposals => [{remove, 3}, {resumption, 1}], wire => public_message
+    }),
+    ?assertEqual({error, psk}, fuin_group:handle(A, wire(Commit), #{})),
+    ?assertEqual({error, psk}, fuin_group:handle(C, wire(Commit), #{})),
+    ?assertMatch({ok, {removed, 1}, _}, fuin_group:handle(D, wire(Commit), #{})).
+
+%% A member who takes the leaf of one who left came in when it did, not when
+%% the one before it did.
+refilled_test() ->
+    {Suite, Alone} = created(1, #{}),
+    Two = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    Three = joined(Suite, Two, ~"b", [~"c"], #{}),
+    Four = joined(Suite, Three, ~"c", [~"d"], #{}),
+    {Left, undefined} = committed(maps:remove(~"d", Four), ~"a", #{proposals => [{remove, 3}]}),
+    #{~"a" := A} = joined(Suite, Left, ~"a", [~"e"], #{}),
+    ?assertEqual(5, fuin_group:epoch(A)),
+    ?assertEqual(
+        {error, psk}, fuin_group:commit(A, #{proposals => [{remove, 2}, {resumption, 3}]})
+    ),
+    ?assertMatch(
+        {ok, _, _}, fuin_group:commit(A, #{proposals => [{remove, 3}, {resumption, 3}]})
+    ).
+
 %% A new member holds no resumption PSK, so a commit made here does not both
 %% add a member and name one: the new member wins, unless the one who commits
 %% names the PSK itself.
