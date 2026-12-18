@@ -2879,3 +2879,52 @@ squeezed(<<4, Point/binary>>) ->
     Half = byte_size(Point) div 2,
     <<X:Half/binary, Y:Half/binary>> = Point,
     <<(2 + binary:last(Y) band 1), X/binary>>.
+
+%% Sender data that names a blank leaf or one outside the tree: the sender
+%% is looked up before anything is opened.
+stray_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {KeyPackage, Private} = member(Suite, ~"a"),
+    {ok, A0} = fuin_group:create(Suite, ~"group", KeyPackage, Private, #{}),
+    [B, C, {DKeyPackage, DPrivate}] = [member(Suite, Name) || Name <- [~"b", ~"c", ~"d"]],
+    {ok, #{welcome := Welcome}, Staged} = fuin_group:commit(A0, #{
+        proposals => [{add, Each} || {Each, _} <- [B, C, {DKeyPackage, DPrivate}]]
+    }),
+    {ok, A1} = fuin_group:merge(Staged),
+    {welcome, Sealed} = wire(Welcome),
+    {ok, D1} = fuin_group:join(Sealed, DKeyPackage, DPrivate, #{}),
+    {ok, #{commit := Commit}, Staged1} = fuin_group:commit(A1, #{proposals => [{remove, 1}]}),
+    {ok, A2} = fuin_group:merge(Staged1),
+    {ok, {commit, 0}, D2} = fuin_group:handle(D1, wire(Commit), #{}),
+    {ok, {private_message, Message}, _} = fuin_group:seal(A2, ~"hi", #{}),
+    #{secrets := #{sender_data := Secret}} = groups_inside(A2),
+    {ok, SenderData} = fuin_framing:open_sender(Suite, Secret, Message),
+    [
+        ?assertEqual(
+            {error, sender},
+            fuin_group:handle(
+                D2,
+                {private_message, resent(Suite, Secret, Message, SenderData#{leaf := Leaf})},
+                #{}
+            )
+        )
+     || Leaf <- [1, 4, 16#FFFFFFFF]
+    ],
+    ?assertMatch(
+        {ok, {application, 0, ~"hi"}, _},
+        fuin_group:handle(D2, wire({private_message, Message}), #{})
+    ).
+
+resent(Suite, Secret, Message, SenderData) ->
+    #{group_id := GroupId, epoch := Epoch, content_type := Type, ciphertext := Ciphertext} =
+        Message,
+    {Key, Nonce} = fuin_key_schedule:sender_data(Suite, Secret, Ciphertext),
+    Message#{
+        encrypted_sender_data := fuin_suite:seal(
+            Suite,
+            Key,
+            Nonce,
+            fuin_encode:sender_data_aad(GroupId, Epoch, Type),
+            fuin_encode:sender_data(SenderData)
+        )
+    }.

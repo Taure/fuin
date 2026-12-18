@@ -266,6 +266,8 @@ gives the signed content back. On any error the caller keeps the tree it had.
 
 A message from an earlier epoch is opened with the tree, the sender data and
 the context of that epoch.
+
+`sender` is sender data that names a leaf outside the tree.
 """.
 -spec open_private(
     fuin_suite:t(),
@@ -276,7 +278,7 @@ the context of that epoch.
     fuin_wire:group_context()
 ) ->
     {ok, fuin_wire:authenticated_content(), fuin_secret_tree:t()}
-    | {error, epoch | no_leaf | used | too_far | decrypt | malformed | signature}.
+    | {error, epoch | sender | used | too_far | decrypt | malformed | signature}.
 open_private(Suite, Tree, Message, SenderData, PublicKey, Context) ->
     try
         #{
@@ -305,6 +307,7 @@ open_private(Suite, Tree, Message, SenderData, PublicKey, Context) ->
             {ok, #{wire_format => private_message, content => Content, auth => Auth}, Tree1}
         else
             false -> {error, signature};
+            {error, no_leaf} -> {error, sender};
             {error, Reason} -> {error, Reason}
         end
     catch
