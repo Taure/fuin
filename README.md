@@ -12,6 +12,14 @@ passes 20 of 22 scenarios with mls-rs on all seven suites and with OpenMLS on
 the three its client has, and refuses a part of the other two. It has not
 been audited. Do not protect real traffic with it.
 
+## Install
+
+```erlang
+{deps, [fuin]}.
+```
+
+OTP 28 or later. No dependencies.
+
 ## Use
 
 ```erlang
@@ -92,6 +100,15 @@ A message is a term. `fuin_encode:message/1` and `fuin_decode:message/1` take
 it to and from the wire. What the group state does and what it leaves to the
 caller is in the `fuin_group` module doc and in
 [ADR 0003](docs/adr/0003-group-scope.md).
+
+## Guides
+
+- [Getting started](guides/getting-started.md): from nothing to a message.
+- [Changing a group](guides/changing-a-group.md): proposals, commits,
+  removal, new keys, PSKs, and coming in without a Welcome.
+- [The caller's part](guides/the-callers-part.md): identity, delivery,
+  storage, time and limits.
+- [Errors](guides/errors.md): every reason a call can give.
 
 ## Design
 

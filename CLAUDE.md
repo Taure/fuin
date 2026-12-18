@@ -44,3 +44,5 @@ elp eqwalize-all
 - `interop/mlswg/` the client for the working group's interop harness, a
   rebar3 project of its own with dependencies (ADR 0004); `run.sh` runs it
 - `docs/adr/` decisions
+- `guides/` the guides in the docs; `test/fuin_guide_tests.erl` runs their
+  code, so change both together
