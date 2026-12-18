@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as mls from "ts-mls";
@@ -148,9 +149,133 @@ async function tsMlsCreates() {
   await say(daveState, "b4_msg", "last from ts-mls");
 }
 
+// The same with X.509 credentials. fuin's half is the authority: it signs a
+// certificate for the key of each member and hands ts-mls its keys. ts-mls
+// leaves the certificates to its caller too, so this is what checks them: the
+// first certificate is signed by the root and holds the signature key of the
+// leaf.
+async function certified() {
+  const root = new crypto.X509Certificate(await get("c0_root"));
+  const rootBytes = new Uint8Array(root.raw);
+  let checked = 0;
+  const subjectKey = (cert) => {
+    const jwk = cert.publicKey.export({ format: "jwk" });
+    const part = (v) => Buffer.from(v, "base64url");
+    return jwk.kty === "OKP" ? part(jwk.x) : Buffer.concat([Buffer.from([4]), part(jwk.x), part(jwk.y)]);
+  };
+  const scheme = { Ed25519: "Ed25519", Ed448: "Ed448", P256: "P-256", P384: "P-384", P521: "P-521" }[suiteName.split("_").pop()];
+  const judged = ({ credential, signaturePublicKey, oldCredential }) => {
+    if (oldCredential && oldCredential.credential.credentialType !== credential.credentialType) return "a credential of another type than before";
+    if (credential.credentialType === mls.defaultCredentialTypes.basic) return undefined;
+    if (credential.credentialType !== mls.defaultCredentialTypes.x509) return "an unknown credential type";
+    const [first, last, ...more] = credential.certificates;
+    if (!first || !last || more.length > 0) return "not a certificate and the root";
+    if (hex(last) !== hex(rootBytes)) return "another root";
+    const cert = new crypto.X509Certificate(first);
+    if (!cert.checkIssued(root) || !cert.verify(root.publicKey)) return "not signed by the root";
+    const now = Date.now();
+    if (now < Date.parse(cert.validFrom) || now > Date.parse(cert.validTo)) return "outside its validity";
+    if (cert.publicKey.export({ format: "jwk" }).crv !== scheme) return "a key of another scheme";
+    if (hex(subjectKey(cert)) !== hex(signaturePublicKey)) return "the certificate holds another key";
+    checked++;
+    return undefined;
+  };
+  const pki = {
+    ...context,
+    authService: {
+      batchSize: 32,
+      async validateCredentialBatch(batches) {
+        for (const item of batches.flat()) {
+          const fault = judged(item);
+          if (fault) return { kind: "error", error: fault };
+        }
+        return { kind: "ok" };
+      },
+    },
+  };
+  const holder = async (name) =>
+    mls.generateKeyPackageWithKey({
+      credential: {
+        credentialType: mls.defaultCredentialTypes.x509,
+        certificates: [await get("c0_" + name + "_cert"), rootBytes],
+      },
+      signatureKeyPair: { signKey: await get("c0_" + name + "_key"), publicKey: await get("c0_" + name + "_pub") },
+      cipherSuite: impl,
+    });
+  const credentialOf = (state, leaf) => mls.getCredentialFromLeafIndex(state.ratchetTree, leaf);
+  const take = async (state, name) => {
+    const r = await mls.processMessage({ context: pki, state, message: message(await get(name)) });
+    if (r.kind !== "newState" || r.actionTaken !== "accept") throw new Error(name + " was not accepted");
+    console.log("ts-mls ok: accepted " + name);
+    return r.newState;
+  };
+  const hear = async (state, name, expected) => {
+    const r = await mls.processMessage({ context: pki, state, message: message(await get(name)) });
+    if (r.kind !== "applicationMessage") throw new Error(name + " is not an application message");
+    same(r.message, text(expected), name + " plaintext from fuin");
+    return r.newState;
+  };
+  const tell = async (state, name, data) => {
+    const r = await mls.createApplicationMessage({ context: pki, state, message: text(data) });
+    put(name, wire(r.message));
+    return r.newState;
+  };
+
+  const frank = await holder("frank");
+  put("c1_frank_kp", keyPackage(frank));
+  put("c1_grace_kp", keyPackage(await member("grace")));
+  const narrow = await mls.generateKeyPackage({
+    credential: { credentialType: mls.defaultCredentialTypes.basic, identity: text("narrow") },
+    capabilities: { ...mls.defaultCapabilities(), credentials: [mls.defaultCredentialTypes.basic] },
+    cipherSuite: impl,
+  });
+  put("c1_narrow_kp", keyPackage(narrow));
+  const welcome = message(await get("c2_welcome"));
+  let frankState = await mls.joinGroup({ context: pki, welcome: welcome.welcome, keyPackage: frank.publicPackage, privateKeys: frank.privatePackage });
+  same(auth(frankState), await get("c2_auth"), "C epoch 1, joined from fuin's Welcome with X.509 credentials");
+  const erin = credentialOf(frankState, 0);
+  if (erin.credentialType !== mls.defaultCredentialTypes.x509) throw new Error("erin's credential is not X.509");
+  same(erin.certificates[0], await get("c0_erin_cert"), "erin's certificate in the tree");
+  if (checked < 2) throw new Error("the certificates in the Welcome were not checked: " + checked);
+  frankState = await hear(frankState, "c2_msg", "hello from erin");
+  frankState = await tell(frankState, "c3_msg", "hello from frank");
+  let c = await mls.createCommit({ context: pki, state: frankState });
+  frankState = c.newState;
+  put("c3_commit", wire(c.commit));
+  put("c3_auth", auth(frankState));
+  frankState = await take(frankState, "c4_commit");
+  same(auth(frankState), await get("c4_auth"), "C epoch 3, fuin removed grace");
+  await hear(frankState, "c4_msg", "after grace");
+
+  const before = checked;
+  const ivanKp = message(await get("c5_ivan_kp")).keyPackage;
+  const heidi = await holder("heidi");
+  let heidiState = await mls.createGroup({ context: pki, groupId: text("ts-mls x509 group"), keyPackage: heidi.publicPackage, privateKeyPackage: heidi.privatePackage });
+  const addIvan = await mls.processKeyPackage({ context: pki, state: heidiState, keyPackage: ivanKp });
+  c = await mls.createCommit({ context: pki, state: heidiState, extraProposals: [addIvan], ratchetTreeExtension: true });
+  heidiState = c.newState;
+  if (checked === before) throw new Error("fuin's certificate was not checked");
+  put("c6_welcome", wire(c.welcome));
+  put("c6_auth", auth(heidiState));
+  heidiState = await tell(heidiState, "c6_msg", "welcome from heidi");
+  heidiState = await hear(heidiState, "c7_msg", "thanks from ivan");
+  heidiState = await take(heidiState, "c7_commit");
+  same(auth(heidiState), await get("c7_auth"), "D epoch 2, fuin's commit");
+  c = await mls.createCommit({ context: pki, state: heidiState, wireAsPublicMessage: true });
+  heidiState = c.newState;
+  put("c8_commit", wire(c.commit));
+  put("c8_auth", auth(heidiState));
+  await tell(heidiState, "c8_msg", "last from heidi");
+  // Two in the tree of fuin's Welcome, the leaf of each commit from fuin, and
+  // fuin's key package when it is taken and again when it is committed.
+  if (checked !== 6) throw new Error("X.509 credentials checked: " + checked + ", not 6");
+  console.log("ts-mls ok: " + checked + " X.509 credentials checked against the root");
+}
+
 try {
   await fuinCreates();
   await tsMlsCreates();
+  await certified();
   await get("erl_done");
   console.log("ts-mls ok: done");
 } catch (e) {
