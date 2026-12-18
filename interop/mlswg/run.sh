@@ -148,7 +148,7 @@ for suite in "${suites[@]}"; do
         # The runner ends with 1 when a run stopped, and some must: the check
         # is given how it ended and says whether that is right.
         summary=$(timeout -k 10 300 "$here/scenarios.escript" check "$config" "$out/$run.result" \
-            "$count" "$((${#clients[@]} / 2))" "$code" "$ways" 2>&1) || checked=$?
+            "$suite" "$((${#clients[@]} / 2))" "$code" "$ways" 2>&1) || checked=$?
         if [ "$checked" -eq 0 ]; then
             echo "$run: ok, $summary"
         else

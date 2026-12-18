@@ -61,6 +61,10 @@ The scenario files:
   finding until it is explained. The result in `run/` names who got which
   member, and the next run removes it.
 
+The check knows the runs to expect before the runner says anything: how
+many, on which suites and how many on each, that no two are the same, and
+how many have both clients.
+
 ## What does not
 
 - `branch`, `external_proposals` and `reinit` need ReInit, branching or

@@ -7,7 +7,8 @@ A scenario runs for each suite, with the handshake in the open and encrypted,
 and for each way to hand its members to the clients. So the number of runs is
 known before the runner says anything, and so is the number of them that have
 both clients in the group. A runner that ran nothing, ran the same pairing
-twice or paired nothing does not pass.
+twice or paired nothing does not pass. Nor does one whose runs are on a suite
+it was not asked for, or not as many on each suite as there must be.
 
 A scenario of hundreds of members cannot run every way. The runner draws one
 way for each suite and each handshake, so what tells two runs apart is the
@@ -30,13 +31,14 @@ else is a failure too.
 -export_type([asked/0, verdict/0]).
 
 -doc """
-What was asked of the runner and how it ended. `refused` has, for a scenario,
+What was asked of the runner and how it ended. `suites` are the suites it
+was asked to run on. `refused` has, for a scenario,
 the members who must not be fuin for it to pass, each with the step at which
 fuin refuses. `ways` is `drawn` when the runner hands the members out one
 way of its choosing, and `all`, or left out, when it does so every way.
 """.
 -type asked() :: #{
-    suites := pos_integer(),
+    suites := [pos_integer(), ...],
     clients := pos_integer(),
     code := integer(),
     refused := #{binary() => [{binary(), non_neg_integer()}]},
@@ -62,7 +64,7 @@ way of its choosing, and `all`, or left out, when it does so every way.
 -define(DRAWN, 64).
 
 -spec check(term(), term(), asked()) -> verdict().
-check(Scripts, Results, #{code := Code} = Asked) when
+check(Scripts, Results, #{code := Code, suites := [_ | _]} = Asked) when
     is_map(Scripts), map_size(Scripts) > 0, is_map(Results)
 ->
     Checked = [
@@ -102,7 +104,7 @@ checked(Script, Steps, Results, Asked) when is_list(Steps), is_list(Results) ->
     Refusing = maps:get(Script, Refused, []),
     Members = members(Steps),
     Ways = maps:get(ways, Asked, all),
-    {Runs, Mixed} = expected(Ways, Suites, Clients, Members),
+    {Runs, Mixed} = expected(Ways, length(Suites), Clients, Members),
     Kinds = [kind(Result, Members, Clients) || Result <- Results],
     Ends = [ended(Result, Members, Refusing) || Result <- Results],
     Different = length(
@@ -130,7 +132,7 @@ checked(Script, Steps, Results, Asked) when is_list(Steps), is_list(Results) ->
         failures => [
             named(Script, io_lib:format("~b members are too few to draw", [Members]))
          || Ways =:= drawn, Members < ?DRAWN
-        ] ++ Counts ++
+        ] ++ Counts ++ spread(Script, Suites, Results, Runs div length(Suites)) ++
             [
                 named(Script, [theirs(Kind), Failure])
              || {Kind, {failed, Failure}} <- lists:zip(Kinds, Ends)
@@ -144,6 +146,20 @@ checked(Script, _, _, _) ->
         stopped => 0,
         failures => [named(Script, "no list of runs")]
     }.
+
+%% Each suite asked for has its share of the runs, and no run is on another.
+spread(Script, Suites, Results, Share) ->
+    Told = [maps:get(~"cipher_suite", Result, none) || Result <- Results, is_map(Result)],
+    [
+        named(Script, io_lib:format("a run on suite ~s, which was not asked for", [shown(Suite)]))
+     || Suite <- lists:usort(Told), not lists:member(Suite, Suites)
+    ] ++
+        [
+            named(Script, io_lib:format("~b runs on suite ~b, not ~b", [Count, Suite, Share]))
+         || Suite <- Suites,
+            Count <- [length([Suite || Each <- Told, Each =:= Suite])],
+            Count =/= Share
+        ].
 
 theirs(theirs) -> "no member is fuin, ";
 theirs(_) -> "".

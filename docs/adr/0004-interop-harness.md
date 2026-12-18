@@ -124,7 +124,10 @@ the runner and the scenarios.
     failure may not come back. It is a finding until it is explained, and
     not one to run again until it passes. The result names who got which
     member, and the next run removes it.
-
+12. **A run is held to its suite.** The check is told which suites the
+    runner was asked for. A run on another fails, and so does a suite with
+    more or fewer runs than its share. The count alone did not show it: two
+    runs that both said suite 5 passed for suite 2.
 ## Consequences
 
 fuin passes 20 of the working group's 22 scenarios, 19 in `welcome_join`,

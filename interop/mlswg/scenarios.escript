@@ -32,7 +32,7 @@ main(["configs", From, To, Drawn]) ->
     ),
     [[] = written(File, From, Drawn) || File <- drawn()],
     ok;
-main(["check", Config, Result, Suites, Clients, Code, Ways]) ->
+main(["check", Config, Result, Suite, Clients, Code, Ways]) ->
     true = code:add_patha(
         filename:join([
             filename:dirname(escript:script_name()),
@@ -45,7 +45,7 @@ main(["check", Config, Result, Suites, Clients, Code, Ways]) ->
     ),
     #{runs := Runs, mixed := Mixed, refused := Refused, failures := Failures} =
         fuin_harness_runs:check(scripts(Config), results(Result), #{
-            suites => list_to_integer(Suites),
+            suites => suites(list_to_integer(Suite)),
             clients => list_to_integer(Clients),
             code => list_to_integer(Code),
             refused => refused(),
@@ -66,10 +66,14 @@ main(_) ->
     io:format(
         standard_error,
         "scenarios.escript configs From To Drawn | "
-        "check Config Result Suites Clients Code all|drawn~n",
+        "check Config Result Suite Clients Code all|drawn~n",
         []
     ),
     halt(2).
+
+%% Suite 0 is all of them to the runner.
+suites(0) -> lists:seq(1, 7);
+suites(Suite) when Suite >= 1, Suite =< 7 -> [Suite].
 
 ways("all") -> all;
 ways("drawn") -> drawn.

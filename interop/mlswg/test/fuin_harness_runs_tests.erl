@@ -7,24 +7,24 @@
 alone_test() ->
     ?assertMatch(
         #{runs := 28, mixed := 0, refused := 0, failures := []},
-        check(runs([1, 2, 3, 4, 5, 6, 7], [~"fuin"]), asked(7, 1, 0))
+        check(runs([1, 2, 3, 4, 5, 6, 7], [~"fuin"]), asked(lists:seq(1, 7), 1, 0))
     ).
 
 both_test() ->
     ?assertMatch(
         #{runs := 24, mixed := 16, refused := 0, failures := []},
-        check(runs([2], [~"fuin", ~"OpenMLS"]), asked(1, 2, 0))
+        check(runs([2], [~"fuin", ~"OpenMLS"]), asked([2], 2, 0))
     ).
 
 fewer_test() ->
     Runs = #{~"pair" := [_ | Pair]} = runs([2], [~"fuin", ~"OpenMLS"]),
-    [_] = failures(Runs#{~"pair" := Pair}, asked(1, 2, 0)),
-    [_, _] = failures(runs([2], [~"fuin"]), asked(1, 2, 0)),
-    [_] = failures(maps:remove(~"pair", Runs), asked(1, 2, 0)),
-    [_] = failures(Runs#{~"pair" := ~"nothing"}, asked(1, 2, 0)).
+    [_, _] = failures(Runs#{~"pair" := Pair}, asked([2], 2, 0)),
+    [_, _, _, _] = failures(runs([2], [~"fuin"]), asked([2], 2, 0)),
+    [_] = failures(maps:remove(~"pair", Runs), asked([2], 2, 0)),
+    [_] = failures(Runs#{~"pair" := ~"nothing"}, asked([2], 2, 0)).
 
 same_name_test() ->
-    [_, _] = failures(runs([2], [~"fuin", ~"fuin"]), asked(1, 2, 0)).
+    [_, _] = failures(runs([2], [~"fuin", ~"fuin"]), asked([2], 2, 0)).
 
 lost_test() ->
     Runs = #{~"three" := Three} = runs([2], [~"fuin", ~"OpenMLS"]),
@@ -32,16 +32,16 @@ lost_test() ->
         Run#{~"actors" := Actors#{~"alice" := ~"OpenMLS"}}
      || #{~"actors" := Actors} = Run <- Three
     ],
-    [_] = failures(Runs#{~"three" := Stuck}, asked(1, 2, 0)).
+    [_] = failures(Runs#{~"three" := Stuck}, asked([2], 2, 0)).
 
 twice_test() ->
     Runs = #{~"pair" := [First, _ | Pair]} = runs([2], [~"fuin", ~"OpenMLS"]),
-    [_] = failures(Runs#{~"pair" := [First, First | Pair]}, asked(1, 2, 0)).
+    [_] = failures(Runs#{~"pair" := [First, First | Pair]}, asked([2], 2, 0)).
 
 ours_test() ->
     Runs = #{~"pair" := [First | Pair]} = runs([2], [~"fuin", ~"OpenMLS"]),
     #{~"actors" := #{~"alice" := ~"fuin", ~"bob" := ~"fuin"}} = First,
-    [Failure] = failures(Runs#{~"pair" := [failed(First) | Pair]}, asked(1, 2, 1)),
+    [Failure] = failures(Runs#{~"pair" := [failed(First) | Pair]}, asked([2], 2, 1)),
     ?assertEqual(
         ~"pair: suite 2, encrypted handshake true, alice=fuin bob=fuin step 3: no ??",
         iolist_to_binary(Failure)
@@ -50,7 +50,7 @@ ours_test() ->
 theirs_test() ->
     Theirs = #{~"alice" => ~"OpenMLS", ~"bob" => ~"OpenMLS"},
     Runs = changed(runs([2], [~"fuin", ~"OpenMLS"]), ~"pair", Theirs, fun failed/1),
-    [First, _] = failures(Runs, asked(1, 2, 1)),
+    [First, _] = failures(Runs, asked([2], 2, 1)),
     ?assertMatch(<<"pair: no member is fuin, suite 2, ", _/binary>>, iolist_to_binary(First)).
 
 unnamed_test() ->
@@ -58,18 +58,18 @@ unnamed_test() ->
     Runs = changed(runs([2], [~"fuin", ~"OpenMLS"]), ~"pair", Theirs, fun(Run) ->
         failed(Run#{~"actors" := #{}})
     end),
-    ?assertEqual(3, length(failures(Runs, asked(1, 2, 1)))).
+    ?assertEqual(3, length(failures(Runs, asked([2], 2, 1)))).
 
 code_test() ->
     Runs = #{~"pair" := [First | Pair]} = runs([2], [~"fuin"]),
-    [Ended] = failures(Runs, asked(1, 1, 1)),
+    [Ended] = failures(Runs, asked([2], 1, 1)),
     ?assertEqual(~"the runner ended with 1, not 0", iolist_to_binary(Ended)),
-    [_, _] = failures(Runs#{~"pair" := [failed(First) | Pair]}, asked(1, 1, 0)),
-    [_] = failures(Runs, asked(1, 1, 124)).
+    [_, _] = failures(Runs#{~"pair" := [failed(First) | Pair]}, asked([2], 1, 0)),
+    [_] = failures(Runs, asked([2], 1, 124)).
 
 %% In `pair`, bob does what fuin refuses to do, at step 3.
 refused_test() ->
-    Asked = (asked(1, 2, 1))#{refused := #{~"pair" => [{~"bob", 3}]}},
+    Asked = (asked([2], 2, 1))#{refused := #{~"pair" => [{~"bob", 3}]}},
     Runs = runs([2], [~"fuin", ~"OpenMLS"]),
     Refused = each(Runs, ~"pair", fun
         (#{~"actors" := #{~"bob" := ~"fuin"}} = Run) -> refused(Run);
@@ -102,13 +102,13 @@ refused_test() ->
     Alone = each(runs([2], [~"fuin"]), ~"pair", fun refused/1),
     ?assertMatch(
         #{refused := 2, failures := []},
-        check(Alone, (asked(1, 1, 1))#{refused := #{~"pair" => [{~"bob", 3}]}})
+        check(Alone, (asked([2], 1, 1))#{refused := #{~"pair" => [{~"bob", 3}]}})
     ).
 
 %% Either of two members does it, alice at a later step than bob: the run
 %% ends at the first step at which fuin is the one.
 either_test() ->
-    Asked = (asked(1, 2, 1))#{refused := #{~"pair" => [{~"alice", 5}, {~"bob", 3}]}},
+    Asked = (asked([2], 2, 1))#{refused := #{~"pair" => [{~"alice", 5}, {~"bob", 3}]}},
     Runs = runs([2], [~"fuin", ~"OpenMLS"]),
     Refused = each(Runs, ~"pair", fun
         (#{~"actors" := #{~"bob" := ~"fuin"}} = Run) -> refused(Run);
@@ -125,12 +125,12 @@ either_test() ->
     ?assertEqual(2, length(failures(Late, Asked))).
 
 nothing_test() ->
-    Asked = asked(1, 1, 0),
+    Asked = asked([2], 1, 0),
     ?assertMatch(#{failures := [_]}, fuin_harness_runs:check(#{}, #{}, Asked)),
     ?assertMatch(#{failures := [_]}, fuin_harness_runs:check(scripts(), none, Asked)),
     ?assertMatch(
-        #{failures := [_, _, _, _]},
-        check(#{~"pair" => [1, 1], ~"three" => []}, asked(1, 1, 1))
+        #{failures := [_, _, _, _, _, _]},
+        check(#{~"pair" => [1, 1], ~"three" => []}, asked([2], 1, 1))
     ),
     ?assertMatch(
         #{failures := [_]},
@@ -145,27 +145,27 @@ drawn_test() ->
     Other = crowd([{~"OpenMLS", 40}, {~"fuin", 30}]),
     ?assertMatch(
         #{runs := 14, mixed := 0, failures := []},
-        drawn(lists:seq(1, 7), [{true, Mine}, {false, Mine}], 7, 1)
+        drawn(lists:seq(1, 7), [{true, Mine}, {false, Mine}], lists:seq(1, 7), 1)
     ),
     ?assertMatch(
         #{runs := 2, mixed := 2, failures := []},
-        drawn([2], [{true, Both}, {false, Other}], 1, 2)
+        drawn([2], [{true, Both}, {false, Other}], [2], 2)
     ),
-    #{failures := [_]} = drawn([2], [{true, Both}, {false, Mine}], 1, 2),
-    #{failures := [_]} = drawn([2, 2], [{true, Both}, {false, Other}], 1, 2),
-    #{failures := [_]} = drawn([2], [{true, Both}, {true, Other}], 1, 2),
-    #{failures := [_]} = drawn([2], [{true, Both}], 1, 2),
-    #{failures := [_]} = drawn([2], [{true, Mine}, {true, Mine}], 1, 1),
-    #{failures := [_]} = fuin_harness_runs:check(
-        steps(Both), #{~"crowd" => [run(2, true, Both), run(2, false, Other)]}, asked(1, 2, 0)
+    #{failures := [_]} = drawn([2], [{true, Both}, {false, Mine}], [2], 2),
+    #{failures := [_, _]} = drawn([2, 2], [{true, Both}, {false, Other}], [2], 2),
+    #{failures := [_]} = drawn([2], [{true, Both}, {true, Other}], [2], 2),
+    #{failures := [_, _]} = drawn([2], [{true, Both}], [2], 2),
+    #{failures := [_]} = drawn([2], [{true, Mine}, {true, Mine}], [2], 1),
+    #{failures := [_, _]} = fuin_harness_runs:check(
+        steps(Both), #{~"crowd" => [run(2, true, Both), run(2, false, Other)]}, asked([2], 2, 0)
     ).
 
 %% Who gets which member is drawn only where there are many of them.
 few_test() ->
     Many = crowd([{~"fuin", 32}, {~"OpenMLS", 32}]),
     Few = crowd([{~"fuin", 32}, {~"OpenMLS", 31}]),
-    #{failures := []} = drawn([2], [{true, Many}, {false, Many}], 1, 2),
-    #{failures := [Failure]} = drawn([2], [{true, Few}, {false, Few}], 1, 2),
+    #{failures := []} = drawn([2], [{true, Many}, {false, Many}], [2], 2),
+    #{failures := [Failure]} = drawn([2], [{true, Few}, {false, Few}], [2], 2),
     ?assertEqual(~"crowd: 63 members are too few to draw", iolist_to_binary(Failure)).
 
 %% A failed run of many members says how many each client got, for the first
@@ -175,7 +175,7 @@ crowd_test() ->
     #{failures := [Failure, Ended]} = fuin_harness_runs:check(
         steps(Both),
         #{~"crowd" => [run(2, true, Both), failed(run(2, false, Both))]},
-        (asked(1, 2, 0))#{ways => drawn}
+        (asked([2], 2, 0))#{ways => drawn}
     ),
     ?assertEqual(
         <<"crowd: suite 2, encrypted handshake false, 30 members to OpenMLS ",
@@ -187,7 +187,7 @@ crowd_test() ->
     #{failures := [Listed]} = fuin_harness_runs:check(
         steps(Many),
         #{~"crowd" => [run(2, true, Many), failed(run(2, false, Many))]},
-        (asked(1, 2, 1))#{ways => drawn}
+        (asked([2], 2, 1))#{ways => drawn}
     ),
     ?assertEqual(
         <<"crowd: suite 2, encrypted handshake false, 13 members to 1 13 members to 2 ",
@@ -202,7 +202,7 @@ named_test() ->
         #{failures := [Failure]} = fuin_harness_runs:check(
             steps(Actors),
             #{~"crowd" => [failed(run(2, true, Actors)), run(2, false, Actors)]},
-            asked(1, 1, 1)
+            asked([2], 1, 1)
         ),
         iolist_to_binary(Failure)
     end,
@@ -216,6 +216,48 @@ named_test() ->
     ).
 
 %% Members by name, each with the client it is handed to.
+%% A run is held to the suite it was asked for, and each suite asked for to
+%% its share of the runs.
+suite_test() ->
+    Five = runs([5], [~"fuin"]),
+    ?assertMatch(#{failures := []}, check(Five, asked([5], 1, 0))),
+    ?assertEqual(
+        [
+            ~"pair: a run on suite 5, which was not asked for",
+            ~"pair: 0 runs on suite 2, not 2",
+            ~"three: a run on suite 5, which was not asked for",
+            ~"three: 0 runs on suite 2, not 2"
+        ],
+        told(Five, asked([2], 1, 0))
+    ),
+    Both = crowd([{~"fuin", 40}, {~"OpenMLS", 30}]),
+    #{failures := [_, _]} = drawn([5], [{true, Both}, {false, Both}], [2], 2),
+    ?assertEqual(
+        [
+            ~"pair: a run on suite 8, which was not asked for",
+            ~"pair: 0 runs on suite 7, not 2",
+            ~"three: a run on suite 8, which was not asked for",
+            ~"three: 0 runs on suite 7, not 2"
+        ],
+        told(runs([1, 2, 3, 4, 5, 6, 8], [~"fuin"]), asked(lists:seq(1, 7), 1, 0))
+    ),
+    Six = runs([1, 2, 3, 4, 5, 6], [~"fuin"]),
+    Odd = runs([6], [~"other"]),
+    Uneven = #{Script => Runs ++ maps:get(Script, Odd) || Script := Runs <- Six},
+    ?assertEqual(
+        [
+            ~"pair: 4 runs on suite 6, not 2",
+            ~"pair: 0 runs on suite 7, not 2",
+            ~"three: 4 runs on suite 6, not 2",
+            ~"three: 0 runs on suite 7, not 2"
+        ],
+        told(Uneven, asked(lists:seq(1, 7), 1, 0))
+    ),
+    ?assertMatch(#{failures := ["no scenarios, or no runs"]}, check(Five, asked([], 1, 0))).
+
+told(Runs, Asked) ->
+    [iolist_to_binary(Failure) || Failure <- failures(Runs, Asked)].
+
 crowd(Counts) ->
     Clients = [Client || {Client, Count} <- Counts, _ <- lists:seq(1, Count)],
     maps:from_list(
