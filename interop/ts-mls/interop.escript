@@ -216,7 +216,8 @@ certified(#{sig := Sig} = Suite, Dir, Lifetime, Timed) ->
             {key, {namedCurve, Curve}}
         ]),
     put_file(Dir, "c0_root", Root),
-    [handed(Dir, Name, issued(Authority, Curve)) || Name <- ["frank", "heidi"]],
+    handed(Dir, "frank", issued(Authority, Curve)),
+    handed(Dir, "heidi", issued(Authority, Curve)),
     Listing = #{credentials => [basic, x509]},
 
     {ErinCert, ErinPair} = issued(Authority, Curve),
@@ -225,10 +226,10 @@ certified(#{sig := Sig} = Suite, Dir, Lifetime, Timed) ->
         Suite, ErinPair, {x509, [ErinCert, Root]}, Lifetime, Listing
     ),
     {ok, C0} = fuin_group:create(Suite, ~"fuin x509 group", ErinKp, ErinPriv, Timed),
-    {key_package, FrankKp} = message(Dir, "c1_frank_kp"),
+    {key_package, #{leaf_node := FrankLeaf} = FrankKp} = message(Dir, "c1_frank_kp"),
     {key_package, GraceKp} = message(Dir, "c1_grace_kp"),
     {key_package, NarrowKp} = message(Dir, "c1_narrow_kp"),
-    vetted(Root, maps:get(leaf_node, FrankKp), "frank's key package"),
+    vetted(Root, FrankLeaf, "frank's key package"),
     case fuin_group:commit(C0, Timed#{proposals => [{add, NarrowKp}]}) of
         {error, credential} -> ok("key package that does not list x509 refused");
         Narrow -> error({narrow, element(1, Narrow)})
@@ -239,7 +240,7 @@ certified(#{sig := Sig} = Suite, Dir, Lifetime, Timed) ->
                 put_file(Dir, "c2_welcome", fuin_encode:message(Welcome)),
                 {ok, Added} = fuin_group:merge(Sent),
                 put_file(Dir, "c2_auth", fuin_group:authenticator(Added)),
-                swept(Root, Added, [2], "C epoch 1"),
+                swept(Root, Added, [x509, x509, basic], "C epoch 1"),
                 at(Added, 1);
             Refused ->
                 error({add, element(1, Refused), element(2, Refused)})
@@ -248,9 +249,9 @@ certified(#{sig := Sig} = Suite, Dir, Lifetime, Timed) ->
     C3 = read(Dir, C2, "c3_msg", 1, ~"hello from frank"),
     C4 = at(taken(Dir, C3, "c3_commit", private_message, 1, Timed), 2),
     same(fuin_group:authenticator(C4), get_file(Dir, "c3_auth"), "C epoch 2, frank's commit"),
-    swept(Root, C4, [2], "C epoch 2"),
+    swept(Root, C4, [x509, x509, basic], "C epoch 2"),
     C5 = at(commit(Dir, C4, "c4", #{proposals => [{remove, 2}]}), 3),
-    swept(Root, C5, [], "C epoch 3"),
+    swept(Root, C5, [x509, x509], "C epoch 3"),
     _ = say(Dir, C5, "c4_msg", ~"after grace"),
 
     {IvanCert, IvanPair} = issued(Authority, Curve),
@@ -269,14 +270,14 @@ certified(#{sig := Sig} = Suite, Dir, Lifetime, Timed) ->
         get_file(Dir, "c6_auth"),
         "D epoch 1, joined from heidi's Welcome"
     ),
-    swept(Root, D0, [], "D epoch 1"),
+    swept(Root, D0, [x509, x509], "D epoch 1"),
     D1 = read(Dir, D0, "c6_msg", 0, ~"welcome from heidi"),
     D2 = say(Dir, D1, "c7_msg", ~"thanks from ivan"),
     D3 = at(commit(Dir, D2, "c7", #{}), 2),
-    swept(Root, D3, [], "D epoch 2"),
+    swept(Root, D3, [x509, x509], "D epoch 2"),
     D4 = at(taken(Dir, D3, "c8_commit", public_message, 0, Timed), 3),
     same(fuin_group:authenticator(D4), get_file(Dir, "c8_auth"), "D epoch 3, heidi's commit"),
-    swept(Root, D4, [], "D epoch 3"),
+    swept(Root, D4, [x509, x509], "D epoch 3"),
     _ = read(Dir, D4, "c8_msg", 0, ~"last from heidi"),
     ok.
 
@@ -286,7 +287,6 @@ curve(p256) -> secp256r1;
 curve(p384) -> secp384r1;
 curve(p521) -> secp521r1.
 
-%% A key pair and the certificate the root signs for it.
 issued(Authority, Curve) ->
     Made = public_key:pkix_test_data(#{root => Authority, peer => [{key, {namedCurve, Curve}}]}),
     {cert, Cert} = lists:keyfind(cert, 1, Made),
@@ -299,23 +299,28 @@ handed(Dir, Name, {Cert, {Public, Private}}) ->
     put_file(Dir, "c0_" ++ Name ++ "_pub", Public),
     put_file(Dir, "c0_" ++ Name ++ "_key", Private).
 
-%% Every member holds an X.509 credential that passes, but for those at the
-%% leaves given, who hold a basic one. A leaf changes with a commit, so this
-%% is asked again in every epoch.
-swept(Root, Group, Plain, What) ->
-    [
-        case lists:member(Index, Plain) of
-            false -> vetted(Root, Leaf, [What, ", leaf ", integer_to_list(Index)]);
-            true -> #{credential := {basic, _}} = Leaf
-        end
-     || {Index, Leaf} <- fuin_group:members(Group)
+%% The members hold the kinds of credential given, leaf by leaf, and every
+%% X.509 one passes. A leaf changes with a commit, so this is asked again in
+%% every epoch.
+swept(Root, Group, Kinds, What) ->
+    Members = fuin_group:members(Group),
+    case [Kind || {_, #{credential := {Kind, _}}} <- Members] of
+        Kinds -> ok;
+        Other -> error({members, What, Other})
+    end,
+    _ = [
+        vetted(Root, Leaf, [What, ", leaf ", integer_to_list(Index)])
+     || {Index, #{credential := {x509, _}} = Leaf} <- Members
     ],
     ok.
 
 %% The root is made here, for the signature scheme of the suite. A key of
 %% another scheme with the same bytes is not the key of the leaf.
 vetted(Root, #{credential := {x509, [First, Root]}, signature_key := Key}, Whose) ->
-    {ok, _} = public_key:pkix_path_validation(Root, [First], []),
+    case public_key:pkix_path_validation(Root, [First], []) of
+        {ok, _} -> ok;
+        {error, {bad_cert, Why}} -> error({credential, lists:flatten(Whose), Why})
+    end,
     case {subject_key(First), subject_key(Root)} of
         {{ok, Algorithm, Key}, {ok, Algorithm, _}} ->
             ok(["X.509 credential checked against the root: ", Whose]);
@@ -325,6 +330,7 @@ vetted(Root, #{credential := {x509, [First, Root]}, signature_key := Key}, Whose
 vetted(_, #{credential := Credential}, Whose) ->
     error({credential, lists:flatten(Whose), element(1, Credential)}).
 
+%% As in the README of the library, with the algorithm of the key beside it.
 subject_key(Der) ->
     try public_key:pkix_decode_cert(Der, otp) of
         #'OTPCertificate'{

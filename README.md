@@ -5,12 +5,12 @@ Messaging Layer Security ([RFC 9420](https://www.rfc-editor.org/rfc/rfc9420)) in
 ## Status
 
 Pre-alpha. It passes the working group's test vectors for all seven cipher
-suites, and it exchanges messages with ts-mls on all seven, with basic and
-with X.509 credentials, and with ts-mls's ECDSA keys rewritten for three of
-them. Through the working group's interop
-harness it passes 20 of 22 scenarios with mls-rs on all seven suites and with
-OpenMLS on the three its client has, and refuses a part of the other two. It
-has not been audited. Do not protect real traffic with it.
+suites. It exchanges messages with ts-mls on all seven, in groups with basic
+credentials and in groups with X.509 ones, with ts-mls's ECDSA keys rewritten
+for three of the suites. Through the working group's interop harness it
+passes 20 of 22 scenarios with mls-rs on all seven suites and with OpenMLS on
+the three its client has, and refuses a part of the other two. It has not
+been audited. Do not protect real traffic with it.
 
 ## Use
 
