@@ -147,7 +147,7 @@ last([_ | Rest], Last) -> last(Rest, Last).
 -spec leaves(t()) -> pos_integer().
 leaves(#{leaves := Leaves}) -> Leaves.
 
--doc "The leaf node at a leaf index.".
+-doc "The leaf node at a leaf index. `no_member` for a blank leaf or one outside the tree.".
 -spec member(t(), integer()) -> {ok, fuin_wire:leaf_node()} | {error, no_member}.
 member(#{nodes := Nodes}, Leaf) ->
     case Nodes of

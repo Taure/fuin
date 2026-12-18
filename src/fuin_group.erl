@@ -271,6 +271,7 @@ member.
     | {entered, Leaf :: fuin_wire:u32(), Replaced :: fuin_wire:u32() | undefined}
     | {removed, By :: fuin_wire:u32()}.
 
+-doc "Why a call refused what it was given. The Errors guide says what each means.".
 -type reason() ::
     message
     | sender

@@ -1,8 +1,8 @@
 # Errors
 
 A call that judges something from outside gives `{error, Reason}`. The
-group that went in is unchanged and still good: a message that is refused
-moves nothing, so a forged one cannot put a member out of step.
+group that went in is unchanged: a message that is refused moves nothing, so
+a forged one cannot put a member out of step.
 
 A call that is handed the wrong thing by the application itself, a term of
 the wrong shape or an option it does not know, fails with `badarg`. Nothing
@@ -10,38 +10,59 @@ else comes out of it: see [The caller's part](the-callers-part.md).
 
 The reasons are those of `t:fuin_group:reason/0`. Most mean one of two
 things: the message is not for this state of the group, which is ordinary,
-or it was made wrongly, which is a peer that is broken or hostile.
+or it was made wrongly, which is a peer that is broken or hostile. From
+`fuin_group:propose/3` and `fuin_group:commit/2` a reason is about the
+proposals the caller gave, not about a peer.
+
+## A commit that is refused
+
+One case needs more than dropping the message. If a commit is refused, for
+any reason, and the delivery service says it is the commit of the epoch,
+this member cannot follow the group. The group that went in stays in an
+epoch the others have left, and every member that commit removed still
+holds the keys of that epoch.
+
+Stop sending with it. Hand the commit in again if what was missing can be
+had, a PSK for one. Otherwise come back in with `fuin_group:enter/4`.
+
+The same holds for a member that gets messages of a later epoch and never
+the commit that began it.
 
 ## Not for this state
 
 These come up in normal use.
 
 - `epoch`: the message is of another epoch, or of another group. A commit
-  was missed, or this one is late.
+  was missed, or this one is late. A commit handed in twice gives it too.
 - `own`: a PrivateMessage this member sent itself, which the sender cannot
   open, or a commit of its own that is not the one staged.
-- `used`: the key of this message was used. It was handed in before.
-- `too_far`: the message is more than 1000 ahead of the last one from that
-  sender.
+- `used`: the key of this message is gone. It was handed in before, or it
+  fell out of the 1000 keys kept for messages that arrive late.
+- `too_far`: the message is more than 1000 past the next one expected from
+  that sender.
 - `message`: not a PublicMessage or a PrivateMessage. A Welcome goes to
-  `join/4`.
+  `fuin_group:join/4`.
 - `unsupported`: a commit by someone who comes in with it, where `external`
-  does not allow it or names another leaf. Also a ReInit proposal, which
-  fuin does not do.
+  does not allow it or names another leaf, or where this group was kept
+  from before fuin took such commits. Also a ReInit proposal, which fuin
+  does not do.
 - `unknown_proposal`: a commit names a proposal this member never got.
-- `psk`: a PSK that is named is not among those the caller gave, or is the
-  resumption PSK of an epoch this member does not keep.
-- `staged`: `commit/2` on a group that has a commit staged. `merge/1` or
-  `discard/1` first.
-- `nothing`: `merge/1` on a group with nothing staged.
+- `psk`: a PSK that is named is not among those the caller gave, or is a
+  resumption PSK this member cannot use. For a commit, see above.
+- `staged`: `fuin_group:commit/2` on a group that has a commit staged.
+  `fuin_group:merge/1` or `fuin_group:discard/1` first.
+- `nothing`: `fuin_group:merge/1` on a group with nothing staged.
 
 ## Joining
 
-From `join/4` and `enter/4`.
+From `fuin_group:join/4` and `fuin_group:enter/4`.
 
-- `not_for_me`: the Welcome has no secrets for this key package.
+- `not_for_me`: the Welcome has no secrets for this key package, or the
+  private keys given are not those of its leaf. `fuin_group:create/5` gives
+  it too.
 - `cipher_suite`: the Welcome, the GroupInfo or the key package is of
-  another suite, or of one fuin does not have.
+  another suite, or of one fuin does not have. An Add of a key package of
+  another suite gives it too.
 - `no_tree`: neither the Welcome or GroupInfo nor `tree` gave a ratchet
   tree.
 - `tree_hash`: the tree is not the one the GroupInfo was signed over.
@@ -69,11 +90,13 @@ the way.
 - `confirmation_tag`: the commit, the Welcome and this member do not come to
   the same epoch.
 - `sender`: the sender is not a member, or may not send that content: a
-  proposal from outside the group, for one.
+  proposal from outside the group, for one. A PrivateMessage that names a
+  blank leaf or one outside the tree gives it too.
 - `application`: application data in a PublicMessage.
-- `no_leaf`: a PrivateMessage names a sender outside the tree.
+- `no_leaf`: in the type, and not given by `fuin_group`: a sender outside
+  the tree is `sender`.
 - `invalid_key`: an encryption key or an init key is not one that can be
-  encrypted to.
+  encrypted to, or the init key of a key package is its leaf key.
 - `duplicate_key`: a key that must be new is held by another member or
   another node.
 - `parent_hash`, `unmerged_leaves`: the tree does not show that its parents
@@ -88,13 +111,15 @@ the way.
 
 The proposal, the commit or the leaf is well made and not allowed.
 
-- `proposals`: the proposals of a commit do not go together: two for one
-  leaf, a Remove of a leaf that is blank, the committer's own Update or
-  Remove, a PSK twice, or more in a commit from outside than it may hold.
+- `proposals`: the proposals of a commit do not go together. For example:
+  two for one leaf, a Remove of a leaf that is blank, the committer's own
+  Update or Remove, an Update that keeps the old key, a PSK twice, or more
+  in a commit from outside than it may hold.
 - `too_many`: more proposals than `max_proposals`.
 - `too_large`: the group would have more leaves than `max_leaves`.
 - `credential`: a leaf holds a credential of a type that its own list of
-  types, or another member's, does not have.
+  types, or another member's, does not have. Also an X.509 chain that is
+  empty, longer than 16, or holds an empty certificate.
 - `capabilities`: a leaf does not list what the group requires.
 - `extensions`: a leaf has an extension it does not list, or the group
   context has one fuin does not take.
@@ -105,7 +130,12 @@ The proposal, the commit or the leaf is well made and not allowed.
 
 ## What to do with one
 
-A reason from the first list is handled: wait for the commit, drop the
-duplicate, merge or discard first. For any other, drop the message and go
-on with the group that went in. Nothing in a reason is secret, so it can be
-logged. The message and the group cannot.
+A reason from "Not for this state" is handled: wait for the commit, drop
+the duplicate, merge or discard first. For any other, drop the message and
+go on with the group that went in, unless the message was the commit of the
+epoch: see the top.
+
+Nothing in a reason is secret, so it can be logged. The message and the
+group cannot. Keep reasons to your own logs and do not send them back to a
+peer: which one comes back can tell it what this member holds, a PSK for
+one.

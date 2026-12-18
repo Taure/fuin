@@ -64,7 +64,7 @@ nk(#{aead := chacha20_poly1305}) -> 32.
 -spec nn(t()) -> pos_integer().
 nn(#{aead := _}) -> 12.
 
--doc "The hash of the suite.".
+-doc "`Data` hashed with the hash of the suite.".
 -spec hash(t(), binary()) -> binary().
 hash(#{hash := Hash}, Data) ->
     crypto:hash(Hash, Data).

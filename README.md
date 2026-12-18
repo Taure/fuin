@@ -108,7 +108,7 @@ caller is in the `fuin_group` module doc and in
   removal, new keys, PSKs, and coming in without a Welcome.
 - [The caller's part](guides/the-callers-part.md): identity, delivery,
   storage, time and limits.
-- [Errors](guides/errors.md): every reason a call can give.
+- [Errors](guides/errors.md): every reason a `fuin_group` call can give.
 
 ## Design
 

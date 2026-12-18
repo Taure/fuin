@@ -1,7 +1,6 @@
 # fuin
 
-Messaging Layer Security (RFC 9420) in pure Erlang. Private until stage 3 of
-ADR 0001 passes.
+Messaging Layer Security (RFC 9420) in pure Erlang.
 
 ## Rules
 

@@ -127,7 +127,7 @@ exporter(Suite, Exporter, Label, Context, Length) ->
     ).
 
 -doc """
-The key pair of the external secret, section 8. A group publishes the public
+The key pair of the external secret, section 8.3. A group publishes the public
 half in its GroupInfo.
 """.
 -spec external_key_pair(fuin_suite:t(), binary()) -> fuin_hpke:key_pair().

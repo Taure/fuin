@@ -46,7 +46,7 @@ the size of the input.
 -type whole(T) :: {ok, T} | {error, malformed}.
 -type result(T) :: {ok, T, Rest :: binary()} | {error, malformed}.
 
--doc "An MLSMessage: what a client is sent. Anything but version 1 is malformed.".
+-doc "An MLSMessage: the envelope of everything on the wire. A version other than 1 is malformed.".
 -spec message(binary()) -> whole(fuin_wire:message()).
 message(Bin) -> whole(read_message(Bin)).
 
@@ -78,7 +78,7 @@ commit(Bin) -> whole(read_commit(Bin)).
 -spec group_context(binary()) -> whole(fuin_wire:group_context()).
 group_context(Bin) -> whole(read_group_context(Bin)).
 
--doc "A GroupInfo on its own, as it is inside a Welcome.".
+-doc "A GroupInfo without the MLSMessage around it: what a Welcome holds encrypted.".
 -spec group_info(binary()) -> whole(fuin_wire:group_info()).
 group_info(Bin) -> whole(read_group_info(Bin)).
 

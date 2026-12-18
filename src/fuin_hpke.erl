@@ -20,6 +20,7 @@ and so is an all-zero shared secret (RFC 9180 section 7.1.4).
 ).
 
 -type key_pair() :: {Public :: binary(), Private :: binary()}.
+
 -doc """
 DeriveKeyPair of RFC 9180 section 7.1.3 for the KEM of the suite. The same
 input gives the same pair.

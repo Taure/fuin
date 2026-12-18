@@ -38,7 +38,7 @@ without the other fails.
     ratchet_tree/1
 ]).
 
--doc "An MLSMessage: what goes on the wire to a client.".
+-doc "An MLSMessage: the envelope of everything on the wire.".
 -spec message(fuin_wire:message()) -> binary().
 message({public_message, Message}) -> <<1:16, 1:16, (public_message(Message))/binary>>;
 message({private_message, Message}) -> <<1:16, 2:16, (private_message(Message))/binary>>;
@@ -222,7 +222,7 @@ encrypted_secrets(#{new_member := NewMember, encrypted_group_secrets := Cipherte
 hpke_ciphertext({KemOutput, Ciphertext}) ->
     <<(vec(KemOutput))/binary, (vec(Ciphertext))/binary>>.
 
--doc "A GroupInfo on its own, as it goes inside a Welcome.".
+-doc "A GroupInfo without the MLSMessage around it: what a Welcome holds encrypted.".
 -spec group_info(fuin_wire:group_info()) -> binary().
 group_info(#{signature := Signature} = GroupInfo) ->
     <<(group_info_tbs(GroupInfo))/binary, (vec(Signature))/binary>>.

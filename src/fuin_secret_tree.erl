@@ -45,6 +45,7 @@ else, so no part of it reaches a stack trace.
 -define(MAX_WINDOW, 16#FFFF).
 -define(IS_TYPE(Type), (Type =:= handshake orelse Type =:= application)).
 
+-doc "As `new/4`, with a window of 1000.".
 -spec new(fuin_suite:t(), pos_integer(), binary()) -> t().
 new(Suite, Leaves, Encryption) ->
     new(Suite, Leaves, Encryption, ?WINDOW).

@@ -4,6 +4,8 @@ fuin is a library of functions. It starts no process and keeps nothing: a
 group is a term that the caller holds, and every call gives back the next
 one. This guide takes two members from nothing to a message.
 
+fuin has not been audited. Do not protect real traffic with it.
+
 ## Install
 
 ```erlang
@@ -12,36 +14,36 @@ one. This guide takes two members from nothing to a message.
 
 fuin needs OTP 28 or later and has no dependencies of its own.
 
-## A suite and a signature key
+## A suite and key packages
 
-A group runs on one of the seven cipher suites of RFC 9420, by number. A
-client has a long-term signature key pair in the scheme of that suite.
-
-```erlang
-{ok, Suite} = fuin_suite:find(1),
-SignaturePair = fuin_suite:key_pair(Suite).
-```
-
-## Key packages
+A group runs on one of the seven cipher suites of RFC 9420, by number. Each
+client has its own long-term signature key pair in the scheme of that suite.
 
 A client publishes key packages so that others can add it while it is away.
 Each is for one use. The private half stays with the client, and is needed
 once, to join.
 
 ```erlang
+{ok, Suite} = fuin_suite:find(1),
 Forever = {0, 16#FFFFFFFFFFFFFFFF},
-{BobKp, BobPriv} = fuin_key_package:new(Suite, SignaturePair, ~"bob", Forever),
-Published = fuin_encode:message({key_package, BobKp}).
+{AliceKp, AlicePriv} =
+    fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"alice", Forever),
+{BobKp, BobPriv} =
+    fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"bob", Forever).
 ```
 
-Whoever fetches it reads it back:
+Bob publishes his, and whoever fetches it reads it back:
 
 ```erlang
+Published = fuin_encode:message({key_package, BobKp}),
 {ok, {key_package, BobKp}} = fuin_decode:message(Published).
 ```
 
-The lifetime is in seconds since 1970. It is checked only by a call that is
-given `now`, see [The caller's part](the-callers-part.md).
+A key package from a directory is anyone's. Check its credential before
+adding it: see [The caller's part](the-callers-part.md).
+
+The lifetime is in seconds since 1970. The guides use one with no end only
+to stay short, and it is checked only by a call that is given `now`.
 
 ## A group
 
@@ -56,7 +58,7 @@ Alice adds Bob with a commit. The commit is for the members there are, the
 Welcome for those who come in.
 
 ```erlang
-{ok, #{commit := Commit, welcome := {welcome, Welcome}}, Waiting} =
+{ok, #{welcome := {welcome, Welcome}}, Waiting} =
     fuin_group:commit(Alice0, #{proposals => [{add, BobKp}]}).
 ```
 
@@ -86,11 +88,16 @@ Every message of the group goes to `fuin_group:handle/3`: application
 messages, proposals and commits. What comes back says which it was, see
 `t:fuin_group:event/0`.
 
-## The one rule
+## Two rules
 
 Every call that gives back a group gives back the one to go on with. The one
-that went in is used up: `seal/3` from it again uses a key and a nonce twice.
+that went in is used up: `fuin_group:seal/3` from it again uses a key twice.
 Keep the new group before the message leaves.
+
+The guides match what a call gives against fixed values, to show what comes
+back. Code that runs for real does not: a match that fails puts the whole
+group, with its secrets, in the error. See
+[The caller's part](the-callers-part.md).
 
 ## What a group can tell
 
@@ -118,4 +125,4 @@ Key = fuin_group:export(Bob2, ~"media", ~"call 7", 32).
   keys, PSKs and coming in without a Welcome.
 - [The caller's part](the-callers-part.md): what fuin leaves to the
   application.
-- [Errors](errors.md): every reason a call can give.
+- [Errors](errors.md): every reason a `fuin_group` call can give.

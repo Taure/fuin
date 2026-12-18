@@ -149,6 +149,7 @@ one at a time, without walking the members for each.
     listed := #{fuin_wire:u16() => pos_integer()}
 }.
 
+-doc "The census of these leaves.".
 -spec census([fuin_wire:leaf_node()]) -> census().
 census(Leaves) ->
     tallied(Leaves, #{leaves => 0, used => #{}, listed => #{}}).

@@ -18,7 +18,7 @@ nh(sha256) -> 32;
 nh(sha384) -> 48;
 nh(sha512) -> 64.
 
--doc "HKDF-Extract.".
+-doc "HKDF-Extract, RFC 5869 section 2.2.".
 -spec extract(hash(), binary(), binary()) -> binary().
 extract(Hash, Salt, Ikm) ->
     hmac(Hash, Salt, Ikm).
