@@ -12,6 +12,8 @@ passes 20 of 22 scenarios with mls-rs on all seven suites and with OpenMLS on
 the three its client has, and refuses a part of the other two. It has not
 been audited. Do not protect real traffic with it.
 
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## Install
 
 ```erlang
