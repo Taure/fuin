@@ -23,7 +23,8 @@ epoch the others have left, and every member that commit removed still
 holds the keys of that epoch.
 
 Stop sending with it. Hand the commit in again if what was missing can be
-had, a PSK for one. Otherwise come back in with `fuin_group:enter/4`.
+had, a PSK for one. Otherwise come back in with `fuin_group:enter/4`, with
+`{remove, Leaf}` for the leaf this member had, and drop the group it had.
 
 The same holds for a member that gets messages of a later epoch and never
 the commit that began it.

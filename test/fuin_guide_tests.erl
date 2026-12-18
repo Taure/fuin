@@ -141,8 +141,8 @@ outside_test() ->
     Forever = {0, 16#FFFFFFFFFFFFFFFF},
     {DaveKp, DavePriv} =
         fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"dave", Forever),
-    {BobKp2, BobPriv2} =
-        fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"bob", Forever),
+    BobPair2 = fuin_suite:key_pair(Suite),
+    {BobKp2, BobPriv2} = fuin_key_package:new(Suite, BobPair2, ~"bob", Forever),
 
     {group_info, GroupInfo} = fuin_group:group_info(Alice0, #{}),
     {ok, Commit, Dave0} = fuin_group:enter(GroupInfo, DaveKp, DavePriv, #{}),
@@ -159,8 +159,12 @@ outside_test() ->
     {ok, Commit2, Bob2} =
         fuin_group:enter(GroupInfo2, BobKp2, BobPriv2, #{proposals => [{remove, 1}]}),
 
-    {ok, #{credential := Credential}, 1} = fuin_group:entering(Commit2),
+    {BobPublic2, _} = BobPair2,
+    Directory = #{~"bob" => BobPublic2},
+    {ok, #{credential := {basic, Name} = Credential, signature_key := Key}, 1} =
+        fuin_group:entering(Commit2),
     {1, #{credential := Credential}} = lists:keyfind(1, 1, fuin_group:members(Alice1)),
+    #{Name := Key} = Directory,
     {error, unsupported} = fuin_group:handle(Alice1, Commit2, #{external => join}),
     {ok, {entered, 1, 1}, Alice2} =
         fuin_group:handle(Alice1, Commit2, #{external => {replace, 1}}),

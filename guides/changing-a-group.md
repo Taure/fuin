@@ -89,8 +89,8 @@ in `leave`. A commit that is only for a new key names all of
 `fuin_group:proposals/1` there.
 
 The signature key and the credential stay. A member whose signature key may
-be known to someone else comes back in with `fuin_group:enter/4` and a new
-key package.
+be known to someone else comes back in with `fuin_group:enter/4` and a key
+package made with a new signature key pair.
 
 ## Pre-shared keys
 
@@ -159,16 +159,31 @@ first looks at who is coming in:
 ```
 
 A member who lost its state gets back in the same way, with a new key
-package, and names the leaf it had. The others allow that leaf to be
-replaced only by the one who held it:
+package, and names the leaf it had:
 
 ```erlang
+BobPair2 = fuin_suite:key_pair(Suite),
+{BobKp2, BobPriv2} = fuin_key_package:new(Suite, BobPair2, ~"bob", Forever),
 {group_info, GroupInfo2} = fuin_group:group_info(Alice1, #{}),
 {ok, Commit2, Bob2} =
-    fuin_group:enter(GroupInfo2, BobKp2, BobPriv2, #{proposals => [{remove, 1}]}),
+    fuin_group:enter(GroupInfo2, BobKp2, BobPriv2, #{proposals => [{remove, 1}]}).
+```
 
-{ok, #{credential := Credential}, 1} = fuin_group:entering(Commit2),
+The others let that leaf be replaced only by the one who held it. That the
+credential is the same is not enough: anyone can write `{basic, ~"bob"}`
+into a key package. The leaf that comes in is checked as any member is, see
+[The caller's part](the-callers-part.md). For a basic credential that is
+whether its signature key is the one the application has for that name,
+here in `Directory`:
+
+```erlang
+{BobPublic2, _} = BobPair2,
+Directory = #{~"bob" => BobPublic2},
+
+{ok, #{credential := {basic, Name} = Credential, signature_key := Key}, 1} =
+    fuin_group:entering(Commit2),
 {1, #{credential := Credential}} = lists:keyfind(1, 1, fuin_group:members(Alice1)),
+#{Name := Key} = Directory,
 {ok, {entered, 1, 1}, Alice2} =
     fuin_group:handle(Alice1, Commit2, #{external => {replace, 1}}).
 ```

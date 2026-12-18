@@ -12,7 +12,8 @@ every member:
 - of a key package, before it proposes or commits an Add of it;
 - of the proposals that wait, before a commit made here takes them:
   `fuin_group:proposals/1` shows them, and `leave` keeps one out;
-- after joining and after every commit it takes: `fuin_group:members/1`.
+- after joining or entering, and after every commit it takes:
+  `fuin_group:members/1`.
 
 After a commit, a member that was added has the secrets of the epoch. The
 check before is the one that keeps someone out.
@@ -43,7 +44,9 @@ in one order. fuin has no part in that. It expects of it:
 A member that gets messages of a later epoch has missed a commit. Until it
 has that commit it sends nothing: the epoch it is in may hold members the
 commit removed, and they read what is sent in it. The same holds for a
-member that cannot take the commit, see [Errors](errors.md).
+member that cannot take the commit, see [Errors](errors.md). The epoch a
+message names has not been checked either: take the word of the delivery
+service that a commit is missing, not of the message alone.
 
 A PrivateMessage handed in twice in its epoch is refused with
 `{error, used}`. That does not make delivery exactly once. A proposal sent
@@ -60,7 +63,8 @@ second. So:
 - one process, or one row with a lock, owns a group;
 - the group that a call gives back is stored before the message leaves;
 - a group restored from an old copy should not send. Its member comes back
-  in with `fuin_group:enter/4`.
+  in with `fuin_group:enter/4`, with `{remove, Leaf}` for the leaf it had,
+  and drops the old group.
 
 ## Keeping a group
 
