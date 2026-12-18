@@ -16,11 +16,15 @@ the delivery service, anyone on the wire), what they gain, and how to
 reproduce it. A failing test is the best report there is.
 
 You will get an answer in the advisory thread. A fix is released as a new
-patch version, and the advisory is published with it.
+version, and the advisory is published with it.
 
 ## Supported versions
 
 The latest release gets security fixes.
+
+This covers the library as it is on Hex. `interop/` and `scripts/` are test
+harnesses: a problem there is an issue, unless it reaches a secret of the
+repository or of its releases.
 
 ## What counts
 
@@ -30,17 +34,29 @@ These are vulnerabilities:
   Welcome, a GroupInfo, a key package or a tree that RFC 9420 says to
   refuse;
 - someone who reads or forges what they should not: a secret of an epoch
-  they are not in, a message under another member's name, a key used twice;
-- input that costs memory or time far out of proportion to its size, or
-  that makes a call fail with anything but `{error, Reason}`;
-- a secret in an error term, an exception or a stack trace.
+  they are not in, a message under another member's name, a key and nonce
+  used twice by a group term that is used once;
+- a group that keeps a secret it has used, or one of an epoch it has left,
+  after RFC 9420 section 9.2 says to drop it;
+- input that costs memory or time beyond what the docs give for it: the
+  bounds in the `fuin_decode` module doc, and the work that `max_leaves`,
+  `max_proposals` and the 1000 kept keys bound. Or that never returns;
+- something from outside, a message, a Welcome, a GroupInfo, a key package
+  or bytes, that makes a call raise where it should give `{error, Reason}`,
+  and a call that raises anything but a bare `badarg`;
+- a secret in an error term, an exception or a stack trace;
+- a tag, a MAC or a hash compared in time that depends on its value.
 
 These are known limits, and an issue or a pull request is the place for
 them:
 
 - what [The caller's part](guides/the-callers-part.md) leaves to the
-  application: who a member is, the order of messages, the time, and how a
-  group is stored;
+  application: who a member is, what the delivery service does, one owner
+  for a group, how a group is stored, the time and the limits;
+- what the decisions write down and leave open, such as "Written down, not
+  fixed" in [ADR 0006](docs/adr/0006-external-commits.md);
 - memory that is not wiped, see
-  [ADR 0002](docs/adr/0002-secret-handling.md);
-- anybody who can already run code on the node or read its memory.
+  [ADR 0002](docs/adr/0002-secret-handling.md), and anybody who can already
+  run code on the node. A group term that still holds a secret it should
+  have dropped is a vulnerability all the same: that is what forward
+  secrecy is.
