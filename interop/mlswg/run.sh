@@ -36,8 +36,8 @@ esac
 # The runner is the working group's code and what it pulls in, and the other
 # implementation is its own. Each runs with no way out but a network that
 # holds the containers of the run and nothing else, and no file of the host
-# that it can write. What the runner prints is kept to 64 MB, read as JSON, and shown
-# with everything but printable ASCII taken out.
+# that it can write. What the runner prints is kept to 16 MB, read as JSON,
+# and shown with everything but printable ASCII taken out.
 sandbox=(
     --network "$tag" --read-only
     --cap-drop ALL --security-opt no-new-privileges
@@ -137,7 +137,7 @@ for suite in "${suites[@]}"; do
         fi
         code=0
         (
-            ulimit -f 65536
+            ulimit -f 16384
             exec timeout -k 10 "$limit" docker run --rm --name "$tag-runner" "${sandbox[@]}" \
                 -v "$(dirname "$config")":/configs:ro "$runner" \
                 "${clients[@]}" ${drawn[@]+"${drawn[@]}"} -suite "$suite" \

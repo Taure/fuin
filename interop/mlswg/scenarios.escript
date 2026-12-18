@@ -2,7 +2,7 @@
 -mode(compile).
 -compile([warnings_as_errors]).
 
--define(LIMIT, 67108864).
+-define(LIMIT, 16777216).
 
 %% Scenarios of the working group that script what fuin refuses to do, with
 %% the members who do it and the step at which each does. fuin does not

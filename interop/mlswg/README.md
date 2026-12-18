@@ -86,8 +86,9 @@ and mls-rs are Rust code and their own.
   commit and checks each file against a hash. None of it is in this
   repository, which carries no licence for it.
 - The runner is built in a container. Its Go modules are checked against
-  `go.sum`. Two faults in how it pairs clients are fixed there, and when it
-  draws it keeps no record of its calls, see ADR 0004.
+  `go.sum`. Two faults in how it pairs clients are fixed there, and it
+  prints the record of its calls for a run that stopped and no other, see
+  ADR 0004.
 - OpenMLS and mls-rs are each built in a container from the commit its file
   in `peers/` names. The crates are fetched against a lock file and compiled
   with no network, since compiling runs their code. mls-rs keeps no lock
@@ -103,13 +104,14 @@ and mls-rs are Rust code and their own.
   processes, and a network that holds the containers of the run and has no
   way out.
 - The host gives it the scenarios read-only. It reads what the runner prints,
-  up to 64 MB, as JSON. On a failure it shows the logs of the containers
+  up to 16 MB, as JSON. On a failure it shows the logs of the containers
   with everything but printable ASCII taken out. It reads no file a container
   can write.
 - The images are pinned by digest.
 
-`run/` holds the secrets of the run: the runner prints every call, but for
-the scenario it draws. They are throwaway. Do not upload it as an artifact.
+`run/` holds secrets of the run: the runner prints every call of a run that
+stopped, but for the scenario it draws. They are throwaway. Do not upload it
+as an artifact.
 
 ## The client
 

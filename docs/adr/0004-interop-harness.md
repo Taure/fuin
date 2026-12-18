@@ -49,7 +49,7 @@ the runner and the scenarios.
    and has no way out.
    fuin runs beside it in the same kind of container. The host gives the
    runner its scenarios read-only. It reads what the runner prints, up to
-   64 MB, as JSON. On a failure it shows what the runner and fuin logged,
+   16 MB, as JSON. On a failure it shows what the runner and fuin logged,
    with everything but printable ASCII taken out. It reads no file that a
    container can write. The compiler for the protobuf file in the build
    container is whatever Alpine ships for the pinned image.
@@ -83,8 +83,8 @@ the runner and the scenarios.
    argument, and a call to it that times out does not carry the request on.
    The private keys of a key package are not handed to the runner, though
    the protocol has fields for them: no scenario that is run reads them.
-   What the runner prints does hold secrets of the run, PSKs and exported
-   secrets among them. They are throwaway, and `run/` is not to be uploaded
+   What the runner prints of a run that stopped does hold secrets of the
+   run, PSKs and exported secrets among them. They are throwaway, and `run/` is not to be uploaded
    as an artifact all the same.
 
 9. **Another implementation is a container of its own.** `run.sh openmls`
@@ -118,7 +118,7 @@ the runner and the scenarios.
     to be drawn. One more line of the runner is changed where
     it is built: in that mode it keeps no record of the calls it made. It
     prints the record with the results, some 50 MB a run, and holds all of
-    them until the end, which is past both the 64 MB the host reads and the
+    them until the end, which is past both what the host reads and the
     memory the container gets. The draw is the runner's and it takes no
     seed, so two runs of `run.sh` do not hand the members out alike, and a
     failure may not come back. It is a finding until it is explained, and
@@ -128,6 +128,14 @@ the runner and the scenarios.
     runner was asked for. A run on another fails, and so does a suite with
     more or fewer runs than its share. The count alone did not show it: two
     runs that both said suite 5 passed for suite 2.
+13. **The record of the calls is printed for a run that stopped.** The
+    runner keeps every call of a run and prints them all with the results.
+    Nothing here reads them, and against mls-rs they made the result of one
+    scenario file 63 MB, under the limit by one more scenario. One more
+    line of the runner is changed where it is built: it prints the record
+    of a run that stopped, which is where it is of use, and of no other.
+    The largest result is then under 1 MB against itself and under 8 MB
+    against mls-rs, and what the host reads is kept to 16 MB.
 ## Consequences
 
 fuin passes 20 of the working group's 22 scenarios, 19 in `welcome_join`,
