@@ -136,6 +136,16 @@ the runner and the scenarios.
     of a run that stopped, which is where it is of use, and of no other.
     The largest result is then under 1 MB against itself and under 8 MB
     against mls-rs, and what the host reads is kept to 16 MB.
+14. **A pull request runs `deep_random` on one suite.** It is most of the
+    time of a run, and what it shows is how a large tree is kept, which
+    does not hang on the suite. `run.sh` takes a number and runs the
+    scenario on the suite at that place among those of the run, counted
+    round. CI gives it the number of the run for a pull request, so that
+    one after another they go through the suites, and gives it nothing on
+    `main` and for a run by hand, where the scenario runs on every suite.
+    A fault that shows on one suite only may so reach `main` before it is
+    seen. It is seen there, on the push.
+
 ## Consequences
 
 fuin passes 20 of the working group's 22 scenarios, 19 in `welcome_join`,

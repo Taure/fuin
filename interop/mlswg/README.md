@@ -14,6 +14,11 @@ interop/mlswg/run.sh mls-rs     # fuin against mls-rs, all seven suites
 
 It needs Docker. The results of each scenario file are in `run/`.
 
+`deep_random` takes most of the time. With `FUIN_DRAWN_SUITE` set to a number
+it runs on one suite: the one at that place among the suites of the run,
+counted round. CI sets it to the number of the run for a pull request, and
+leaves it out on `main`, where it runs on every suite.
+
 ## What runs
 
 Every scenario runs once with the handshake as PublicMessage and once as

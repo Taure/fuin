@@ -16,20 +16,39 @@ case $peer in
     "")
         clients=(-client fuin:50051)
         suites=(0)
+        each=(1 2 3 4 5 6 7)
         ;;
     openmls)
         clients=(-client fuin:50051 -client openmls:50051)
         suites=(1 2 3)
+        each=(1 2 3)
         built=(Dockerfile.openmls)
         ;;
     mls-rs)
         clients=(-client fuin:50051 -client mls-rs:50051)
         suites=(1 2 3 4 5 6 7)
+        each=(1 2 3 4 5 6 7)
         built=(Dockerfile.mls-rs mls-rs.Cargo.lock)
         ;;
     *)
         echo "usage: run.sh [openmls | mls-rs]" >&2
         exit 2
+        ;;
+esac
+
+# The scenario in drawn/ takes most of the time of a run. With
+# FUIN_DRAWN_SUITE set to a number it runs on one suite and not on each: the
+# one at that place among the suites of the run, counted round.
+wide=("${suites[@]}")
+case ${FUIN_DRAWN_SUITE:-} in
+    "") ;;
+    *[!0-9]* | ??????????*)
+        echo "FUIN_DRAWN_SUITE is not a number" >&2
+        exit 2
+        ;;
+    *)
+        wide=("${each[$((10#$FUIN_DRAWN_SUITE % ${#each[@]}))]}")
+        echo "the scenario that is drawn runs on suite ${wide[0]} only"
         ;;
 esac
 
@@ -116,54 +135,66 @@ if [ -n "$peer" ]; then
     fi
 fi
 
-failed=0
+runs=()
 for suite in "${suites[@]}"; do
+    for config in "$out"/configs/*.json; do
+        runs+=("$suite $config")
+    done
+done
+for suite in "${wide[@]}"; do
+    for config in "$out"/drawn/*.json; do
+        runs+=("$suite $config")
+    done
+done
+
+failed=0
+for one in "${runs[@]}"; do
+    suite=${one%% *}
+    config=${one#* }
     # Suite 0 is all of them to the runner.
     if [ "$suite" -eq 0 ]; then count=7; else count=1; fi
-    for config in "$out"/configs/*.json "$out"/drawn/*.json; do
-        name=$(basename "$config" .json)
-        run="$name${peer:+.$peer.$suite}"
-        # A scenario in drawn/ has hundreds of members. The runner hands them
-        # to the clients one way, which it draws, and is given longer: some
-        # three times what the slowest suite takes on a GitHub runner, and
-        # less than the job there gets.
-        ways=all
-        drawn=()
-        limit=240
-        if [ "$(dirname "$config")" = "$out/drawn" ]; then
-            ways=drawn
-            drawn=(-random)
-            limit=$((960 + count * 240))
-        fi
-        code=0
-        (
-            ulimit -f 16384
-            exec timeout -k 10 "$limit" docker run --rm --name "$tag-runner" "${sandbox[@]}" \
-                -v "$(dirname "$config")":/configs:ro "$runner" \
-                "${clients[@]}" ${drawn[@]+"${drawn[@]}"} -suite "$suite" \
-                -config "/configs/$name.json"
-        ) >"$out/$run.result" 2>"$out/$run.log" || code=$?
-        docker rm -f "$tag-runner" >/dev/null 2>&1 || true
-        checked=0
-        # The runner ends with 1 when a run stopped, and some must: the check
-        # is given how it ended and says whether that is right.
-        summary=$(timeout -k 10 300 "$here/scenarios.escript" check "$config" "$out/$run.result" \
-            "$suite" "$((${#clients[@]} / 2))" "$code" "$ways" 2>&1) || checked=$?
-        if [ "$checked" -eq 0 ]; then
-            echo "$run: ok, $summary"
-        else
-            echo "$run: FAILED (runner $code, check $checked)"
-            head -n 100 <<<"$summary" | shown
-            tail -c 20000 "$out/$run.log" | shown
-            failed=1
-        fi
-        # The runner waits for a client for as long as it is let. One that
-        # has gone would cost every run left its full time.
-        if [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
-            echo "the runner ran out of time, the runs left are not made"
-            break 2
-        fi
-    done
+    name=$(basename "$config" .json)
+    run="$name${peer:+.$peer.$suite}"
+    # A scenario in drawn/ has hundreds of members. The runner hands them
+    # to the clients one way, which it draws, and is given longer: some
+    # three times what the slowest suite takes on a GitHub runner, and
+    # less than the job there gets.
+    ways=all
+    drawn=()
+    limit=240
+    if [ "$(dirname "$config")" = "$out/drawn" ]; then
+        ways=drawn
+        drawn=(-random)
+        limit=$((960 + count * 240))
+    fi
+    code=0
+    (
+        ulimit -f 16384
+        exec timeout -k 10 "$limit" docker run --rm --name "$tag-runner" "${sandbox[@]}" \
+            -v "$(dirname "$config")":/configs:ro "$runner" \
+            "${clients[@]}" ${drawn[@]+"${drawn[@]}"} -suite "$suite" \
+            -config "/configs/$name.json"
+    ) >"$out/$run.result" 2>"$out/$run.log" || code=$?
+    docker rm -f "$tag-runner" >/dev/null 2>&1 || true
+    checked=0
+    # The runner ends with 1 when a run stopped, and some must: the check
+    # is given how it ended and says whether that is right.
+    summary=$(timeout -k 10 300 "$here/scenarios.escript" check "$config" "$out/$run.result" \
+        "$suite" "$((${#clients[@]} / 2))" "$code" "$ways" 2>&1) || checked=$?
+    if [ "$checked" -eq 0 ]; then
+        echo "$run: ok, $summary"
+    else
+        echo "$run: FAILED (runner $code, check $checked)"
+        head -n 100 <<<"$summary" | shown
+        tail -c 20000 "$out/$run.log" | shown
+        failed=1
+    fi
+    # The runner waits for a client for as long as it is let. One that
+    # has gone would cost every run left its full time.
+    if [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
+        echo "the runner ran out of time, the runs left are not made"
+        break
+    fi
 done
 if [ "$failed" -ne 0 ]; then
     docker logs "$tag-fuin" 2>&1 | tail -c 20000 | shown
