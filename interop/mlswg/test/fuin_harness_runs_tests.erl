@@ -215,7 +215,6 @@ named_test() ->
         Named(17)
     ).
 
-%% Members by name, each with the client it is handed to.
 %% A run is held to the suite it was asked for, and each suite asked for to
 %% its share of the runs.
 suite_test() ->
@@ -231,7 +230,13 @@ suite_test() ->
         told(Five, asked([2], 1, 0))
     ),
     Both = crowd([{~"fuin", 40}, {~"OpenMLS", 30}]),
-    #{failures := [_, _]} = drawn([5], [{true, Both}, {false, Both}], [2], 2),
+    ?assertEqual(
+        [~"crowd: a run on suite 5, which was not asked for", ~"crowd: 0 runs on suite 2, not 2"],
+        [
+            iolist_to_binary(Failure)
+         || Failure <- maps:get(failures, drawn([5], [{true, Both}, {false, Both}], [2], 2))
+        ]
+    ),
     ?assertEqual(
         [
             ~"pair: a run on suite 8, which was not asked for",
@@ -253,11 +258,26 @@ suite_test() ->
         ],
         told(Uneven, asked(lists:seq(1, 7), 1, 0))
     ),
-    ?assertMatch(#{failures := ["no scenarios, or no runs"]}, check(Five, asked([], 1, 0))).
+    Strays = Five#{
+        ~"pair" := [
+            #{~"encrypt_flag" => true, ~"actors" => #{~"alice" => ~"fuin", ~"bob" => ~"fuin"}},
+            run(1.0, true, #{}),
+            run(1 bsl 64, true, #{})
+            | maps:get(~"pair", Five)
+        ]
+    },
+    [Counts, Other | _] = told(Strays, asked([5], 1, 1)),
+    ?assertMatch(<<"pair: 5 runs, ", _/binary>>, Counts),
+    ?assertEqual(~"pair: a run on suite ?, which was not asked for, and on 2 more such", Other),
+    ?assertMatch(
+        #{failures := ["no scenarios, or no runs"]},
+        apply(fuin_harness_runs, check, [scripts(), Five, asked([], 1, 0)])
+    ).
 
 told(Runs, Asked) ->
     [iolist_to_binary(Failure) || Failure <- failures(Runs, Asked)].
 
+%% Members by name, each with the client it is handed to.
 crowd(Counts) ->
     Clients = [Client || {Client, Count} <- Counts, _ <- lists:seq(1, Count)],
     maps:from_list(

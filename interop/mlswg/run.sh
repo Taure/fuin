@@ -16,18 +16,21 @@ case $peer in
     "")
         clients=(-client fuin:50051)
         suites=(0)
-        each=(1 2 3 4 5 6 7)
+        every=(1 2 3 4 5 6 7)
+        turn=0
         ;;
     openmls)
         clients=(-client fuin:50051 -client openmls:50051)
         suites=(1 2 3)
-        each=(1 2 3)
+        every=(1 2 3)
+        turn=0
         built=(Dockerfile.openmls)
         ;;
     mls-rs)
         clients=(-client fuin:50051 -client mls-rs:50051)
         suites=(1 2 3 4 5 6 7)
-        each=(1 2 3 4 5 6 7)
+        every=(1 2 3 4 5 6 7)
+        turn=3
         built=(Dockerfile.mls-rs mls-rs.Cargo.lock)
         ;;
     *)
@@ -38,24 +41,22 @@ esac
 
 # The scenario in drawn/ takes most of the time of a run. With
 # FUIN_DRAWN_SUITE set to a number it runs on one suite and not on each: the
-# one at that place among the suites of the run, counted round.
-wide=("${suites[@]}")
-case ${FUIN_DRAWN_SUITE:-} in
-    "") ;;
-    *[!0-9]* | ??????????*)
-        echo "FUIN_DRAWN_SUITE is not a number" >&2
-        exit 2
-        ;;
-    *)
-        wide=("${each[$((10#$FUIN_DRAWN_SUITE % ${#each[@]}))]}")
-        echo "the scenario that is drawn runs on suite ${wide[0]} only"
-        ;;
-esac
+# one at that place among the suites of the run, counted round. Against
+# mls-rs the count starts three on, so that one number gives the run with
+# fuin alone and the one with mls-rs two suites.
+drawn_on=("${suites[@]}")
+if [[ ${FUIN_DRAWN_SUITE:-} =~ ^[0-9]{1,9}$ ]]; then
+    drawn_on=("${every[$(((10#$FUIN_DRAWN_SUITE + turn) % ${#every[@]}))]}")
+    echo "the scenario that is drawn runs on suite ${drawn_on[0]} only"
+elif [ -n "${FUIN_DRAWN_SUITE:-}" ]; then
+    echo "FUIN_DRAWN_SUITE is not a number" >&2
+    exit 2
+fi
 
 # The runner is the working group's code and what it pulls in, and the other
 # implementation is its own. Each runs with no way out but a network that
 # holds the containers of the run and nothing else, and no file of the host
-# that it can write. What the runner prints is kept to 16 MB, read as JSON,
+# that it can write. What the runner prints is kept to 64 MB, read as JSON,
 # and shown with everything but printable ASCII taken out.
 sandbox=(
     --network "$tag" --read-only
@@ -141,16 +142,16 @@ for suite in "${suites[@]}"; do
         runs+=("$suite $config")
     done
 done
-for suite in "${wide[@]}"; do
+for suite in "${drawn_on[@]}"; do
     for config in "$out"/drawn/*.json; do
         runs+=("$suite $config")
     done
 done
 
 failed=0
-for one in "${runs[@]}"; do
-    suite=${one%% *}
-    config=${one#* }
+for entry in "${runs[@]}"; do
+    suite=${entry%% *}
+    config=${entry#* }
     # Suite 0 is all of them to the runner.
     if [ "$suite" -eq 0 ]; then count=7; else count=1; fi
     name=$(basename "$config" .json)
@@ -169,7 +170,7 @@ for one in "${runs[@]}"; do
     fi
     code=0
     (
-        ulimit -f 16384
+        ulimit -f 65536
         exec timeout -k 10 "$limit" docker run --rm --name "$tag-runner" "${sandbox[@]}" \
             -v "$(dirname "$config")":/configs:ro "$runner" \
             "${clients[@]}" ${drawn[@]+"${drawn[@]}"} -suite "$suite" \

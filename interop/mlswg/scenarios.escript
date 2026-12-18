@@ -2,7 +2,8 @@
 -mode(compile).
 -compile([warnings_as_errors]).
 
--define(LIMIT, 16777216).
+-define(LIMIT, 67108864).
+-define(SHOWN, 100).
 
 %% Scenarios of the working group that script what fuin refuses to do, with
 %% the members who do it and the step at which each does. fuin does not
@@ -51,7 +52,11 @@ main(["check", Config, Result, Suite, Clients, Code, Ways]) ->
             refused => refused(),
             ways => ways(Ways)
         }),
-    [io:format("  ~s~n", [Failure]) || Failure <- Failures],
+    [io:format("  ~s~n", [Failure]) || Failure <- lists:sublist(Failures, ?SHOWN)],
+    [
+        io:format("  and ~b more failures~n", [length(Failures) - ?SHOWN])
+     || length(Failures) > ?SHOWN
+    ],
     case Failures of
         [] ->
             io:format("~b runs, ~b of them with both clients~s~n", [

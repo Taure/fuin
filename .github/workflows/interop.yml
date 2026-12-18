@@ -28,8 +28,9 @@ permissions:
   contents: read
 
 # deep_random takes most of the time of the harness. A pull request runs it
-# on one suite, another one each run. A push to main and a run by hand run
-# it on every suite.
+# on one suite, which the number of the run picks: it changes from run to
+# run and stays for a run that is made again. A push to main and a run by
+# hand run it on every suite.
 env:
   FUIN_DRAWN_SUITE: ${{ github.event_name == 'pull_request' && github.run_number || '' }}
 

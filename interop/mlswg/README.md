@@ -16,8 +16,9 @@ It needs Docker. The results of each scenario file are in `run/`.
 
 `deep_random` takes most of the time. With `FUIN_DRAWN_SUITE` set to a number
 it runs on one suite: the one at that place among the suites of the run,
-counted round. CI sets it to the number of the run for a pull request, and
-leaves it out on `main`, where it runs on every suite.
+counted round, and three on from there against mls-rs. CI sets it to the
+number of the run for a pull request, and leaves it out on `main`, where it
+runs on every suite.
 
 ## What runs
 
@@ -92,8 +93,8 @@ and mls-rs are Rust code and their own.
   repository, which carries no licence for it.
 - The runner is built in a container. Its Go modules are checked against
   `go.sum`. Two faults in how it pairs clients are fixed there, and it
-  prints the record of its calls for a run that stopped and no other, see
-  ADR 0004.
+  prints the record of its calls for a run that stopped at a step and no
+  other, see ADR 0004.
 - OpenMLS and mls-rs are each built in a container from the commit its file
   in `peers/` names. The crates are fetched against a lock file and compiled
   with no network, since compiling runs their code. mls-rs keeps no lock
@@ -109,7 +110,7 @@ and mls-rs are Rust code and their own.
   processes, and a network that holds the containers of the run and has no
   way out.
 - The host gives it the scenarios read-only. It reads what the runner prints,
-  up to 16 MB, as JSON. On a failure it shows the logs of the containers
+  up to 64 MB, as JSON. On a failure it shows the logs of the containers
   with everything but printable ASCII taken out. It reads no file a container
   can write.
 - The images are pinned by digest.

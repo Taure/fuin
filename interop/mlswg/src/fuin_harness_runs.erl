@@ -32,10 +32,10 @@ else is a failure too.
 
 -doc """
 What was asked of the runner and how it ended. `suites` are the suites it
-was asked to run on. `refused` has, for a scenario,
-the members who must not be fuin for it to pass, each with the step at which
-fuin refuses. `ways` is `drawn` when the runner hands the members out one
-way of its choosing, and `all`, or left out, when it does so every way.
+was asked to run on. `refused` has, for a scenario, the members who must not
+be fuin for it to pass, each with the step at which fuin refuses. `ways` is
+`drawn` when the runner hands the members out one way of its choosing, and
+`all`, or left out, when it does so every way.
 """.
 -type asked() :: #{
     suites := [pos_integer(), ...],
@@ -148,18 +148,31 @@ checked(Script, _, _, _) ->
     }.
 
 %% Each suite asked for has its share of the runs, and no run is on another.
+%% The other suites make one line however many they are: the runner could
+%% name a suite of its own for every run.
 spread(Script, Suites, Results, Share) ->
     Told = [maps:get(~"cipher_suite", Result, none) || Result <- Results, is_map(Result)],
-    [
-        named(Script, io_lib:format("a run on suite ~s, which was not asked for", [shown(Suite)]))
-     || Suite <- lists:usort(Told), not lists:member(Suite, Suites)
-    ] ++
+    strays(Script, [Suite || Suite <- lists:uniq(Told), not lists:member(Suite, Suites)]) ++
         [
-            named(Script, io_lib:format("~b runs on suite ~b, not ~b", [Count, Suite, Share]))
-         || Suite <- Suites,
-            Count <- [length([Suite || Each <- Told, Each =:= Suite])],
-            Count =/= Share
+            named(
+                Script,
+                io_lib:format("~b runs on suite ~b, not ~b", [count(Suite, Told), Suite, Share])
+            )
+         || Suite <- Suites, count(Suite, Told) =/= Share
         ].
+
+strays(_, []) ->
+    [];
+strays(Script, [First | Rest]) ->
+    [
+        named(Script, [
+            io_lib:format("a run on suite ~s, which was not asked for", [shown(First)]),
+            [io_lib:format(", and on ~b more such", [length(Rest)]) || Rest =/= []]
+        ])
+    ].
+
+count(Suite, Told) ->
+    length([Suite || Each <- Told, Each =:= Suite]).
 
 theirs(theirs) -> "no member is fuin, ";
 theirs(_) -> "".
@@ -275,7 +288,8 @@ tally([], Counts) -> Counts;
 tally([Client | Rest], Counts) -> tally(Rest, Counts#{Client => maps:get(Client, Counts, 0) + 1}).
 
 %% What the runner and the other client say is not to be trusted with a terminal.
-shown(Value) when is_integer(Value) -> integer_to_list(Value);
+shown(Value) when is_integer(Value), Value > -(1 bsl 64), Value < 1 bsl 64 ->
+    integer_to_list(Value);
 shown(true) ->
     "true";
 shown(false) ->

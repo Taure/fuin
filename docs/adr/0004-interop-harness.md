@@ -49,7 +49,7 @@ the runner and the scenarios.
    and has no way out.
    fuin runs beside it in the same kind of container. The host gives the
    runner its scenarios read-only. It reads what the runner prints, up to
-   16 MB, as JSON. On a failure it shows what the runner and fuin logged,
+   64 MB, as JSON. On a failure it shows what the runner and fuin logged,
    with everything but printable ASCII taken out. It reads no file that a
    container can write. The compiler for the protobuf file in the build
    container is whatever Alpine ships for the pinned image.
@@ -133,18 +133,22 @@ the runner and the scenarios.
     Nothing here reads them, and against mls-rs they made the result of one
     scenario file 63 MB, under the limit by one more scenario. One more
     line of the runner is changed where it is built: it prints the record
-    of a run that stopped, which is where it is of use, and of no other.
-    The largest result is then under 1 MB against itself and under 8 MB
-    against mls-rs, and what the host reads is kept to 16 MB.
+    of a run that stopped at a step, which is where it is of use, and of no
+    other. The largest result is then under 1 MB against itself and under
+    8 MB against mls-rs. The host still reads 64 MB: were most runs of a
+    file to stop, their records are what is wanted, and they come to that.
+    Of the failures the check finds it prints the first hundred.
 14. **A pull request runs `deep_random` on one suite.** It is most of the
     time of a run, and what it shows is how a large tree is kept, which
     does not hang on the suite. `run.sh` takes a number and runs the
     scenario on the suite at that place among those of the run, counted
-    round. CI gives it the number of the run for a pull request, so that
-    one after another they go through the suites, and gives it nothing on
-    `main` and for a run by hand, where the scenario runs on every suite.
-    A fault that shows on one suite only may so reach `main` before it is
-    seen. It is seen there, on the push.
+    round, and three on from there against mls-rs, so that the two runs
+    of seven suites take two of them. CI gives it the number of the run for
+    a pull request: the suite changes from run to run and stays for a run
+    that is made again. It gives it nothing on `main` and for a run by
+    hand, where the scenario runs on every suite. A fault that shows on one
+    suite only may so reach `main` before it is seen. It is seen there, on
+    the push, and the release of that merge does not wait for it.
 
 ## Consequences
 
@@ -165,9 +169,9 @@ and one scenario of our own. In the other two it refuses a part.
   in the group, and every one passes. Of the other two, 1792 runs: 672 pass
   and 1120 end with the refusal.
 
-`deep_random` passes the one way the runner draws: 14 runs against itself, 6
-with OpenMLS and 14 with mls-rs, about half the members fuin in each of the
-last two. They are not in the counts above.
+`deep_random` passes the one way the runner draws, on every suite: 14 runs
+against itself, 6 with OpenMLS and 14 with mls-rs, about half the members
+fuin in each of the last two. They are not in the counts above.
 
 That is live interop through the working group's harness, with two other
 implementations, on every suite with one of them. It is what stage 9 of
