@@ -12,11 +12,13 @@ key never reaches a stack trace.
 
 -type hash() :: sha256 | sha384 | sha512.
 
+-doc "The size of a hash output in bytes.".
 -spec nh(hash()) -> pos_integer().
 nh(sha256) -> 32;
 nh(sha384) -> 48;
 nh(sha512) -> 64.
 
+-doc "HKDF-Extract.".
 -spec extract(hash(), binary(), binary()) -> binary().
 extract(Hash, Salt, Ikm) ->
     hmac(Hash, Salt, Ikm).
@@ -38,6 +40,7 @@ expand(Hash, Prk, Info, Length, Block, Last, Okm) ->
             expand(Hash, Prk, Info, Length, Block + 1, Next, <<Okm/binary, Next/binary>>)
     end.
 
+-doc "HMAC. Fails with `badarg` for anything `crypto` refuses.".
 -spec hmac(hash(), binary(), binary()) -> binary().
 hmac(Hash, Key, Data) ->
     try

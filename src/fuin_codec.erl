@@ -29,6 +29,7 @@ varint(N) when N < 64 -> <<0:2, N:6>>;
 varint(N) when N < 16384 -> <<1:2, N:14>>;
 varint(N) when N < 16#40000000 -> <<2:2, N:30>>.
 
+-doc "A length and the bytes after it. A length not written in the fewest bytes is malformed.".
 -spec decode_varint(binary()) -> {ok, 0..16#3FFFFFFF, binary()} | malformed().
 decode_varint(<<0:2, N:6, Rest/binary>>) -> {ok, N, Rest};
 decode_varint(<<1:2, N:14, Rest/binary>>) when N >= 64 -> {ok, N, Rest};
@@ -44,6 +45,7 @@ encode_vec(_) ->
     %% secret, in the stack trace.
     error(badarg).
 
+-doc "The bytes of a vector and the bytes after it. A vector that is cut short is malformed.".
 -spec decode_vec(binary()) -> {ok, binary(), binary()} | malformed().
 decode_vec(Bin) ->
     maybe

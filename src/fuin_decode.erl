@@ -46,30 +46,39 @@ the size of the input.
 -type whole(T) :: {ok, T} | {error, malformed}.
 -type result(T) :: {ok, T, Rest :: binary()} | {error, malformed}.
 
+-doc "An MLSMessage: what a client is sent. Anything but version 1 is malformed.".
 -spec message(binary()) -> whole(fuin_wire:message()).
 message(Bin) -> whole(read_message(Bin)).
 
+-doc "AuthenticatedContent.".
 -spec authenticated_content(binary()) -> whole(fuin_wire:authenticated_content()).
 authenticated_content(Bin) -> whole(read_authenticated_content(Bin)).
 
+-doc "A KeyPackage on its own, without the MLSMessage around it.".
 -spec key_package(binary()) -> whole(fuin_wire:key_package()).
 key_package(Bin) -> whole(read_key_package(Bin)).
 
+-doc "A LeafNode.".
 -spec leaf_node(binary()) -> whole(fuin_wire:leaf_node()).
 leaf_node(Bin) -> whole(read_leaf_node(Bin)).
 
+-doc "A Proposal.".
 -spec proposal(binary()) -> whole(fuin_wire:proposal()).
 proposal(Bin) -> whole(read_proposal(Bin)).
 
+-doc "A PreSharedKeyID.".
 -spec psk_id(binary()) -> whole(fuin_wire:psk_id()).
 psk_id(Bin) -> whole(read_psk_id(Bin)).
 
+-doc "A Commit.".
 -spec commit(binary()) -> whole(fuin_wire:commit()).
 commit(Bin) -> whole(read_commit(Bin)).
 
+-doc "A GroupContext.".
 -spec group_context(binary()) -> whole(fuin_wire:group_context()).
 group_context(Bin) -> whole(read_group_context(Bin)).
 
+-doc "A GroupInfo on its own, as it is inside a Welcome.".
 -spec group_info(binary()) -> whole(fuin_wire:group_info()).
 group_info(Bin) -> whole(read_group_info(Bin)).
 
@@ -99,6 +108,7 @@ copied({resumption, Usage, GroupId, Epoch, Nonce}) ->
 copied(Secret) ->
     binary:copy(Secret).
 
+-doc "The data of a ratchet_tree extension, with no limit on the nodes: see `ratchet_tree/2`.".
 -spec ratchet_tree(binary()) -> whole(fuin_wire:ratchet_tree()).
 ratchet_tree(Bin) -> whole(read_ratchet_tree(Bin)).
 
@@ -129,6 +139,7 @@ limited(Bin, Left) ->
         {error, Reason} -> {error, Reason}
     end.
 
+-doc "The data of a required_capabilities extension.".
 -spec required_capabilities(binary()) -> whole(fuin_wire:required()).
 required_capabilities(Bin0) ->
     maybe
@@ -183,6 +194,7 @@ private_content(Type, Bin0) ->
         _ -> {error, malformed}
     end.
 
+-doc "The plaintext of the sender data of a PrivateMessage.".
 -spec sender_data(binary()) -> {ok, fuin_wire:sender_data()} | {error, malformed}.
 sender_data(<<Leaf:32, Generation:32, Guard:4/binary>>) ->
     {ok, #{leaf => Leaf, generation => Generation, reuse_guard => Guard}};

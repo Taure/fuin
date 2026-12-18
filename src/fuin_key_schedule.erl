@@ -54,6 +54,7 @@ joiner(Suite, Init, Commit, GroupContext) ->
     Extracted = fuin_suite:mac(Suite, Init, Commit),
     fuin_crypto:expand_with_label(Suite, Extracted, ~"joiner", GroupContext, fuin_suite:nh(Suite)).
 
+-doc "The welcome secret, section 8, from the joiner secret and the PSK secret.".
 -spec welcome(fuin_suite:t(), binary(), binary()) -> binary().
 welcome(Suite, Joiner, Psk) ->
     fuin_crypto:derive_secret(Suite, member(Suite, Joiner, Psk), ~"welcome").
@@ -117,6 +118,7 @@ chain(Suite, [{Index, {Id, Psk}} | Rest], Count, Zero, Secret) ->
 chain(_, _, _, _, _) ->
     error(badarg).
 
+-doc "MLS-Exporter, section 8.5, from the exporter secret of an epoch.".
 -spec exporter(fuin_suite:t(), binary(), binary(), binary(), non_neg_integer()) -> binary().
 exporter(Suite, Exporter, Label, Context, Length) ->
     Derived = fuin_crypto:derive_secret(Suite, Exporter, Label),
@@ -124,6 +126,10 @@ exporter(Suite, Exporter, Label, Context, Length) ->
         Suite, Derived, ~"exported", fuin_suite:hash(Suite, Context), Length
     ).
 
+-doc """
+The key pair of the external secret, section 8. A group publishes the public
+half in its GroupInfo.
+""".
 -spec external_key_pair(fuin_suite:t(), binary()) -> fuin_hpke:key_pair().
 external_key_pair(Suite, External) ->
     fuin_hpke:derive_key_pair(Suite, External).

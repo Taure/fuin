@@ -1946,6 +1946,7 @@ seal(Group, Data, Opts) ->
         error:_ -> error(badarg)
     end.
 
+-doc "The id of the group.".
 -spec id(t()) -> binary().
 id(Group) ->
     try
@@ -1955,6 +1956,7 @@ id(Group) ->
         error:_ -> error(badarg)
     end.
 
+-doc "The epoch the group is in.".
 -spec epoch(t()) -> fuin_wire:u64().
 epoch(Group) ->
     try
