@@ -438,6 +438,14 @@ signature_test_() ->
         ?_assertEqual(ok, checked(Nodes, GroupId)),
         ?_assertEqual({error, signature}, checked(Nodes, <<GroupId/binary, 0>>)),
         ?_assertEqual(
+            {error, signature_key},
+            checked(changed(Nodes, 4, #{signature_key => <<0:256>>}), GroupId)
+        ),
+        ?_assertEqual(
+            {error, signature_key},
+            checked(changed(Nodes, 4, #{signature_key => ~"not a key"}), GroupId)
+        ),
+        ?_assertEqual(
             {error, signature},
             checked(changed(Nodes, 14, #{signature => binary:copy(<<0>>, 64)}), GroupId)
         ),
