@@ -140,6 +140,10 @@ refuses as too large, the others move on with.
 - `psks`: the external PSKs the caller holds, by id;
 - `tree`: the ratchet tree, when the Welcome does not carry it;
 - `max_leaves`, `max_proposals`, `kept_epochs`: as for `create/5`.
+
+There is no `now`, and one given is `badarg`: the lifetime of a key package
+is held against the time where the key package is taken, and a member's leaf
+stays long after.
 """.
 -type join_options() :: #{
     psks => #{binary() => binary()},
@@ -157,6 +161,8 @@ refuses as too large, the others move on with.
 - `tree`: the ratchet tree, when the GroupInfo does not carry it;
 - `aad`: data that is authenticated and sent in the clear;
 - `max_leaves`, `max_proposals`, `kept_epochs`: as for `create/5`.
+
+There is no `now` here either, for the same reason as in `join/4`.
 """.
 -type enter_options() :: #{
     proposals => [{psk, Id :: binary()} | {remove, Leaf :: fuin_wire:u32()}],
@@ -287,6 +293,7 @@ member.
     | too_large
     | duplicate_key
     | invalid_key
+    | signature_key
     | credential
     | capabilities
     | extensions
@@ -418,6 +425,7 @@ join(Welcome, KeyPackage, Private, Opts) ->
             {ok, Nodes} ?= carried(Carried, Opts, MaxLeaves),
             {ok, Tree} ?= fuin_tree:from_nodes(Nodes, MaxLeaves),
             {ok, #{signature_key := SignerKey}} ?= member(Tree, Signer, signer),
+            ok ?= check(fuin_suite:encoded(Suite, SignerKey), signature_key),
             ok ?= check(fuin_welcome:verify(Suite, SignerKey, GroupInfo), signature),
             ok ?= check(fuin_suite:equal(fuin_tree:hash(Suite, Tree), TreeHash), tree_hash),
             ok ?= fuin_tree:validate(Suite, Tree, GroupId),
@@ -493,6 +501,7 @@ enter(GroupInfo, KeyPackage, Private, Opts) ->
             {ok, Nodes} ?= carried(Carried, Opts, MaxLeaves),
             {ok, Tree} ?= fuin_tree:from_nodes(Nodes, MaxLeaves),
             {ok, #{signature_key := SignerKey}} ?= member(Tree, Signer, signer),
+            ok ?= check(fuin_suite:encoded(Suite, SignerKey), signature_key),
             ok ?= check(fuin_welcome:verify(Suite, SignerKey, GroupInfo), signature),
             ok ?= check(fuin_suite:equal(fuin_tree:hash(Suite, Tree), TreeHash), tree_hash),
             ok ?= fuin_tree:validate(Suite, Tree, GroupId),
@@ -867,6 +876,7 @@ opened(
     maybe
         ok ?= check(maps:get(external, Opts, false) =/= false, unsupported),
         #{path := #{leaf_node := #{signature_key := PublicKey}}} ?= Commit,
+        ok ?= check(fuin_suite:encoded(Suite, PublicKey), signature_key),
         {ok, Signed} ?= fuin_framing:check_public(Suite, <<>>, PublicKey, Message, Context),
         {ok, Signed, Group}
     else
