@@ -94,8 +94,6 @@ the way.
   proposal from outside the group, for one. A PrivateMessage that names a
   blank leaf or one outside the tree gives it too.
 - `application`: application data in a PublicMessage.
-- `no_leaf`: in the type, and not given by `fuin_group`: a sender outside
-  the tree is `sender`.
 - `invalid_key`: an encryption key or an init key is not one that can be
   encrypted to, or the init key of a key package is its leaf key.
 - `duplicate_key`: a key that must be new is held by another member or

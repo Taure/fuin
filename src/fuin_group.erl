@@ -282,7 +282,6 @@ member.
     | application
     | decrypt
     | malformed
-    | no_leaf
     | used
     | too_far
     | too_many

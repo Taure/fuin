@@ -669,7 +669,7 @@ inside_test_() ->
         )
      || {Result, Changed} <- [
             {{error, decrypt}, SenderData#{leaf := 0}},
-            {{error, no_leaf}, SenderData#{leaf := 2}},
+            {{error, sender}, SenderData#{leaf := 2}},
             {{error, decrypt}, SenderData#{generation := 1}},
             {{error, too_far}, SenderData#{generation := 1001}},
             {{error, decrypt}, SenderData#{reuse_guard := <<0, 0, 0, 0>>}}
