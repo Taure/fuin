@@ -38,6 +38,7 @@ without the other fails.
     ratchet_tree/1
 ]).
 
+-doc "An MLSMessage: the envelope of everything on the wire.".
 -spec message(fuin_wire:message()) -> binary().
 message({public_message, Message}) -> <<1:16, 1:16, (public_message(Message))/binary>>;
 message({private_message, Message}) -> <<1:16, 2:16, (private_message(Message))/binary>>;
@@ -102,6 +103,7 @@ content_tbm(Content, Auth, Context) ->
         error:_ -> error(badarg)
     end.
 
+-doc "AuthenticatedContent.".
 -spec authenticated_content(fuin_wire:authenticated_content()) -> binary().
 authenticated_content(Signed) ->
     try
@@ -135,6 +137,7 @@ content_aad(GroupId, Epoch, Type, Data) ->
 sender_data_aad(GroupId, Epoch, Type) ->
     <<(vec(GroupId))/binary, (number(64, Epoch))/binary, (content_type(Type))>>.
 
+-doc "The plaintext of the sender data of a PrivateMessage.".
 -spec sender_data(fuin_wire:sender_data()) -> binary().
 sender_data(#{leaf := Leaf, generation := Generation, reuse_guard := <<Guard:4/binary>>}) ->
     <<(number(32, Leaf))/binary, (number(32, Generation))/binary, Guard/binary>>.
@@ -219,6 +222,7 @@ encrypted_secrets(#{new_member := NewMember, encrypted_group_secrets := Cipherte
 hpke_ciphertext({KemOutput, Ciphertext}) ->
     <<(vec(KemOutput))/binary, (vec(Ciphertext))/binary>>.
 
+-doc "A GroupInfo without the MLSMessage around it: what a Welcome holds encrypted.".
 -spec group_info(fuin_wire:group_info()) -> binary().
 group_info(#{signature := Signature} = GroupInfo) ->
     <<(group_info_tbs(GroupInfo))/binary, (vec(Signature))/binary>>.
@@ -238,6 +242,7 @@ group_info_tbs(#{
         (number(32, Signer))/binary
     >>.
 
+-doc "The data of a required_capabilities extension.".
 -spec required_capabilities(fuin_wire:required()) -> binary().
 required_capabilities(#{
     extensions := Extensions, proposals := Proposals, credentials := Credentials
@@ -248,6 +253,7 @@ required_capabilities(#{
         (numbers(16, Credentials))/binary
     >>.
 
+-doc "A GroupContext.".
 -spec group_context(fuin_wire:group_context()) -> binary().
 group_context(#{
     version := 1,
@@ -271,6 +277,7 @@ group_context(#{
 extensions(Extensions) ->
     many([<<(number(16, Type))/binary, (vec(Data))/binary>> || {Type, Data} <:- Extensions]).
 
+-doc "A KeyPackage on its own, without the MLSMessage around it.".
 -spec key_package(fuin_wire:key_package()) -> binary().
 key_package(#{signature := Signature} = KeyPackage) ->
     <<(key_package_tbs(KeyPackage))/binary, (vec(Signature))/binary>>.
@@ -292,6 +299,7 @@ key_package_tbs(#{
         (extensions(Extensions))/binary
     >>.
 
+-doc "A LeafNode.".
 -spec leaf_node(fuin_wire:leaf_node()) -> binary().
 leaf_node(#{signature := Signature} = Leaf) ->
     <<(leaf_fields(Leaf))/binary, (vec(Signature))/binary>>.
@@ -373,6 +381,7 @@ source(update) ->
 source({commit, ParentHash}) ->
     <<3, (vec(ParentHash))/binary>>.
 
+-doc "A Proposal.".
 -spec proposal(fuin_wire:proposal()) -> binary().
 proposal({add, KeyPackage}) ->
     <<1:16, (key_package(KeyPackage))/binary>>;
@@ -399,6 +408,7 @@ proposal({external_init, KemOutput}) ->
 proposal({group_context_extensions, Extensions}) ->
     <<7:16, (extensions(Extensions))/binary>>.
 
+-doc "A PreSharedKeyID.".
 -spec psk_id(fuin_wire:psk_id()) -> binary().
 psk_id({external, Id, Nonce}) ->
     <<1, (vec(Id))/binary, (vec(Nonce))/binary>>;
@@ -409,6 +419,7 @@ usage(application) -> 1;
 usage(reinit) -> 2;
 usage(branch) -> 3.
 
+-doc "A Commit.".
 -spec commit(fuin_wire:commit()) -> binary().
 commit(#{proposals := Proposals, path := Path}) ->
     <<(many([proposal_or_ref(P) || P <- Proposals]))/binary, (update_path(Path))/binary>>.
@@ -444,6 +455,7 @@ group_secrets(Secrets) ->
 path_secret(undefined) -> <<0>>;
 path_secret(Secret) -> <<1, (vec(Secret))/binary>>.
 
+-doc "The data of a ratchet_tree extension.".
 -spec ratchet_tree(fuin_wire:ratchet_tree()) -> binary().
 ratchet_tree(Nodes) ->
     many([tree_node(N) || N <- Nodes]).

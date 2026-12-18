@@ -36,6 +36,7 @@ error through, because both would put the key in the stack trace.
 -define(TAG, 16).
 -define(P25519, (1 bsl 255 - 19)).
 
+-doc "The suite with that number in RFC 9420 section 17.1. All seven are here.".
 -spec find(integer()) -> {ok, t()} | {error, unsupported}.
 find(1) -> {ok, suite(1, x25519, sha256, aes_128_gcm, ed25519)};
 find(2) -> {ok, suite(2, p256, sha256, aes_128_gcm, p256)};
@@ -49,21 +50,26 @@ find(_) -> {error, unsupported}.
 suite(Id, Kem, Hash, Aead, Sig) ->
     #{id => Id, kem => Kem, hash => Hash, aead => Aead, sig => Sig}.
 
+-doc "The size of a hash output in bytes.".
 -spec nh(t()) -> pos_integer().
 nh(#{hash := Hash}) -> fuin_hkdf:nh(Hash).
 
+-doc "The size of an AEAD key in bytes.".
 -spec nk(t()) -> pos_integer().
 nk(#{aead := aes_128_gcm}) -> 16;
 nk(#{aead := aes_256_gcm}) -> 32;
 nk(#{aead := chacha20_poly1305}) -> 32.
 
+-doc "The size of an AEAD nonce in bytes.".
 -spec nn(t()) -> pos_integer().
 nn(#{aead := _}) -> 12.
 
+-doc "`Data` hashed with the hash of the suite.".
 -spec hash(t(), binary()) -> binary().
 hash(#{hash := Hash}, Data) ->
     crypto:hash(Hash, Data).
 
+-doc "HMAC with the hash of the suite.".
 -spec mac(t(), binary(), binary()) -> binary().
 mac(Suite, Key, Data) ->
     fuin_hkdf:hmac(kdf(Suite), Key, Data).
@@ -126,6 +132,10 @@ key_pair(Suite) ->
 generated(eddsa) -> eddsa;
 generated(ecdsa) -> ecdh.
 
+-doc """
+A signature by `Private`, in the scheme of the suite. Fails with `badarg` for
+a key it cannot sign with.
+""".
 -spec sign(t(), binary(), binary()) -> binary().
 sign(Suite, Private, Message) ->
     {Type, Digest, Curve} = scheme(Suite),

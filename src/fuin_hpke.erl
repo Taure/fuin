@@ -20,6 +20,11 @@ and so is an all-zero shared secret (RFC 9180 section 7.1.4).
 ).
 
 -type key_pair() :: {Public :: binary(), Private :: binary()}.
+
+-doc """
+DeriveKeyPair of RFC 9180 section 7.1.3 for the KEM of the suite. The same
+input gives the same pair.
+""".
 -spec derive_key_pair(fuin_suite:t(), binary()) -> key_pair().
 derive_key_pair(Suite, Ikm) ->
     Kem = kem(Suite),
@@ -105,6 +110,10 @@ order(Kem) ->
     {_, _, _, Order, _} = crypto:ec_curve(curve(Kem)),
     binary:decode_unsigned(Order).
 
+-doc """
+Single-shot encryption to a public key in base mode, RFC 9180 section 6.1.
+`invalid_key` is a recipient key that cannot be encrypted to.
+""".
 -spec seal(fuin_suite:t(), binary(), binary(), binary(), binary()) ->
     {ok, Enc :: binary(), Ciphertext :: binary()} | {error, invalid_key}.
 seal(Suite, Recipient, Info, Aad, Plaintext) ->

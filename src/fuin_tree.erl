@@ -130,6 +130,10 @@ kind(_) -> parent.
 leaves_for(Count, Leaves) when 2 * Leaves - 1 >= Count -> Leaves;
 leaves_for(Count, Leaves) -> leaves_for(Count, 2 * Leaves).
 
+-doc """
+The tree as the list of nodes a ratchet tree extension holds, blank ones
+`undefined`, without blank nodes at the end.
+""".
 -spec to_nodes(t()) -> fuin_wire:ratchet_tree().
 to_nodes(#{nodes := Nodes}) ->
     [maps:get(Index, Nodes, undefined) || Index <- lists:seq(0, last(maps:keys(Nodes), -1))].
@@ -143,6 +147,7 @@ last([_ | Rest], Last) -> last(Rest, Last).
 -spec leaves(t()) -> pos_integer().
 leaves(#{leaves := Leaves}) -> Leaves.
 
+-doc "The leaf node at a leaf index. `no_member` for a blank leaf or one outside the tree.".
 -spec member(t(), integer()) -> {ok, fuin_wire:leaf_node()} | {error, no_member}.
 member(#{nodes := Nodes}, Leaf) ->
     case Nodes of
@@ -150,6 +155,7 @@ member(#{nodes := Nodes}, Leaf) ->
         #{} -> {error, no_member}
     end.
 
+-doc "The leaves in use, by leaf index, in order.".
 -spec members(t()) -> [{Leaf :: fuin_wire:u32(), fuin_wire:leaf_node()}].
 members(#{nodes := Nodes}) ->
     [{Index div 2, Node} || Index := {leaf, Node} <- maps:iterator(Nodes, ordered)].

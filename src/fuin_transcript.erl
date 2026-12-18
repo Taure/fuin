@@ -13,6 +13,7 @@ the latest one. The interim hash adds that Commit's confirmation tag.
 confirmed(Suite, Interim, Commit) ->
     fuin_suite:hash(Suite, <<Interim/binary, (fuin_encode:transcript_input(Commit))/binary>>).
 
+-doc "The interim transcript hash: the confirmed one and the confirmation tag of its commit.".
 -spec interim(fuin_suite:t(), binary(), binary()) -> binary().
 interim(Suite, Confirmed, ConfirmationTag) ->
     fuin_suite:hash(Suite, <<Confirmed/binary, (fuin_codec:encode_vec(ConfirmationTag))/binary>>).

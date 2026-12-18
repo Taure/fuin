@@ -50,6 +50,7 @@ level(X) when is_integer(X), X >= 0 ->
 -spec node_width(pos_integer()) -> pos_integer().
 node_width(Leaves) when ?FULL(Leaves) -> 2 * Leaves - 1.
 
+-doc "The index of the root of a tree with that many leaves.".
 -spec root(pos_integer()) -> index().
 root(Leaves) when ?FULL(Leaves) -> Leaves - 1.
 

@@ -271,6 +271,7 @@ member.
     | {entered, Leaf :: fuin_wire:u32(), Replaced :: fuin_wire:u32() | undefined}
     | {removed, By :: fuin_wire:u32()}.
 
+-doc "Why a call refused what it was given. The Errors guide says what each means.".
 -type reason() ::
     message
     | sender
@@ -1946,6 +1947,7 @@ seal(Group, Data, Opts) ->
         error:_ -> error(badarg)
     end.
 
+-doc "The id of the group.".
 -spec id(t()) -> binary().
 id(Group) ->
     try
@@ -1955,6 +1957,7 @@ id(Group) ->
         error:_ -> error(badarg)
     end.
 
+-doc "The epoch the group is in.".
 -spec epoch(t()) -> fuin_wire:u64().
 epoch(Group) ->
     try
