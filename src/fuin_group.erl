@@ -140,6 +140,9 @@ refuses as too large, the others move on with.
 - `psks`: the external PSKs the caller holds, by id;
 - `tree`: the ratchet tree, when the Welcome does not carry it;
 - `max_leaves`, `max_proposals`, `kept_epochs`: as for `create/5`.
+
+There is no `now`: the lifetime of a key package is held against the time
+where the key package is taken, and a member's leaf stays long after.
 """.
 -type join_options() :: #{
     psks => #{binary() => binary()},
