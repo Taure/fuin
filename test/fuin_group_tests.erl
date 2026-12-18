@@ -836,6 +836,12 @@ forged_test_() ->
             end
          || {Reason, Proposal} <- [
                 {proposals, {proposal, Update(#{}, {~"group", 1})}},
+                {signature_key,
+                    {proposal,
+                        Update(
+                            #{encryption_key => Fresh, signature_key => <<1, 0:248>>},
+                            {~"group", 1}
+                        )}},
                 {signature, {proposal, Update(#{encryption_key => Fresh}, {~"group", 2})}},
                 {signature, {proposal, Update(#{encryption_key => Fresh}, {~"other", 1})}},
                 {invalid_key, {proposal, Update(#{encryption_key => ~"short"}, {~"group", 1})}},
@@ -1085,6 +1091,9 @@ join_test_() ->
     [{leaf, Leaf} | Nodes] = fuin_tree:to_nodes(Tree),
     Unsigned = [{leaf, Leaf#{signature := binary:copy(<<1>>, 64)}} | Nodes],
     {ok, Spoiled} = fuin_tree:from_nodes(Unsigned),
+    [Middle, {leaf, Second}] = Nodes,
+    Miscoded = [{leaf, Leaf}, Middle, {leaf, Second#{signature_key := <<1, 0:248>>}}],
+    {ok, Squeezed} = fuin_tree:from_nodes(Miscoded),
     [
         ?_assertEqual(
             {error, Reason},
@@ -1109,6 +1118,12 @@ join_test_() ->
             {signer, #{signer => 1 bsl 31}, undefined},
             {signature, #{signer => 1}, undefined},
             {signature, #{signature_key => Stranger}, undefined},
+            {signature_key,
+                #{
+                    extensions => [{2, fuin_encode:ratchet_tree(Miscoded)}],
+                    context => #{tree_hash => fuin_tree:hash(Suite, Squeezed)}
+                },
+                undefined},
             {no_tree, #{extensions => []}, undefined},
             {malformed, #{extensions => [{2, ~"not a tree"}]}, undefined}
         ]
@@ -2765,14 +2780,8 @@ set_aside_test() ->
 miscoded_test() ->
     {Suite, Alone} = created(2, #{}),
     #{~"a" := A, ~"b" := B} = joined(Suite, Alone, ~"a", [~"b"], #{}),
-    {#{leaf_node := #{signature_key := <<4, Point/binary>>} = Leaf} = KeyPackage, _} = member(
-        Suite, ~"c"
-    ),
-    Half = byte_size(Point) div 2,
-    <<X:Half/binary, Y:Half/binary>> = Point,
-    Compressed = KeyPackage#{
-        leaf_node := Leaf#{signature_key := <<(2 + binary:last(Y) band 1), X/binary>>}
-    },
+    {#{leaf_node := #{signature_key := Key} = Leaf} = KeyPackage, _} = member(Suite, ~"c"),
+    Compressed = KeyPackage#{leaf_node := Leaf#{signature_key := squeezed(Key)}},
     ?assertEqual(
         {error, signature_key}, fuin_group:commit(A, #{proposals => [{add, Compressed}]})
     ),
@@ -2791,3 +2800,82 @@ miscoded_test() ->
     {ok, #{dropped := Dropped, welcome := Welcome}, _} = fuin_group:commit(Waiting, #{}),
     ?assertEqual([Ref], Dropped),
     ?assertEqual(undefined, Welcome).
+
+%% So is the key of whoever signed a GroupInfo, of a member in the tree that
+%% comes with it, and of whoever comes in by a commit of their own.
+miscoded_outside_test() ->
+    {Suite, Alone} = created(2, #{}),
+    {Brought, Kept} = member(Suite, ~"b"),
+    {ok, #{welcome := {welcome, Welcome}}, Staged} = fuin_group:commit(maps:get(~"a", Alone), #{
+        proposals => [{add, Brought}], ratchet_tree => false
+    }),
+    {ok, A} = fuin_group:merge(Staged),
+    [{leaf, #{signature_key := Key} = First}, Parent, {leaf, #{signature_key := Other} = Last}] =
+        fuin_group:tree(A),
+    Signer = [{leaf, First#{signature_key := squeezed(Key)}}, Parent, {leaf, Last}],
+    Member = [{leaf, First}, Parent, {leaf, Last#{signature_key := squeezed(Other)}}],
+    ?assertEqual(
+        {error, signature_key}, fuin_group:join(Welcome, Brought, Kept, #{tree => Signer})
+    ),
+    #{signature_key := SignatureKey, context := Context} = groups_inside(A),
+    {group_info, GroupInfo} = wire(fuin_group:group_info(A, #{})),
+    #{extensions := [_, Pub], group_context := Signed} = GroupInfo,
+    {KeyPackage, Private} = member(Suite, ~"c"),
+    ?assertEqual(
+        {error, signature_key},
+        fuin_group:enter(
+            GroupInfo#{extensions := [{2, fuin_encode:ratchet_tree(Signer)}, Pub]},
+            KeyPackage,
+            Private,
+            #{}
+        )
+    ),
+    {ok, Tree} = fuin_tree:from_nodes(Member, 8),
+    Forged = fuin_welcome:sign(Suite, SignatureKey, GroupInfo#{
+        group_context := Signed#{tree_hash := fuin_tree:hash(Suite, Tree)},
+        extensions := [{2, fuin_encode:ratchet_tree(Member)}, Pub]
+    }),
+    ?assertEqual({error, signature_key}, fuin_group:enter(Forged, KeyPackage, Private, #{})),
+    {ok, Commit, C} = fuin_group:enter(GroupInfo, KeyPackage, Private, #{}),
+    {public_message, #{content := #{content := {commit, #{path := #{} = Path}}}}} = Commit,
+    #{leaf_node := #{signature_key := Mine} = Leaf} = Path,
+    Squeezed = altered(C, Commit, Context, #{
+        commit => #{path => Path#{leaf_node := Leaf#{signature_key := squeezed(Mine)}}}
+    }),
+    ?assertEqual(
+        {error, signature_key}, fuin_group:handle(A, Squeezed, #{external => join})
+    ),
+    ?assertMatch(
+        {ok, {entered, 2, undefined}, _}, fuin_group:handle(A, wire(Commit), #{external => join})
+    ).
+
+%% And the key of a leaf that a member brings with a commit.
+miscoded_path_test() ->
+    {Suite, Alone} = created(1, #{}),
+    #{~"a" := A, ~"b" := B} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    #{tree := Tree, keys := Keys, me := Me, signature_key := SignatureKey, context := Context} =
+        groups_inside(B),
+    {ok, Mine} = fuin_tree:member(Tree, Me),
+    #{epoch := Epoch} = Context,
+    #{path := Path} = fuin_treekem:encap(
+        Suite,
+        Tree,
+        Keys,
+        Me,
+        Mine,
+        SignatureKey,
+        Context#{epoch := Epoch + 1, tree_hash := <<>>},
+        []
+    ),
+    #{leaf_node := Leaf} = Path,
+    Miscoded = Path#{leaf_node := Leaf#{signature_key := <<1, 0:248>>}},
+    ?assertEqual(
+        {error, signature_key},
+        fuin_group:handle(A, forged(B, {commit, #{proposals => [], path => Miscoded}}), #{})
+    ).
+
+%% An ECDSA public key as a compressed point, which RFC 9420 does not allow.
+squeezed(<<4, Point/binary>>) ->
+    Half = byte_size(Point) div 2,
+    <<X:Half/binary, Y:Half/binary>> = Point,
+    <<(2 + binary:last(Y) band 1), X/binary>>.

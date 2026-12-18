@@ -183,6 +183,7 @@ suits_test_() ->
             {ok, Leaf, key_package, None#{now := 20}},
             {{error, lifetime}, Leaf, key_package, None#{now := 9}},
             {{error, lifetime}, Leaf, key_package, None#{now := 21}},
+            {{error, lifetime}, Leaf#{signature_key := <<>>}, key_package, None#{now := 21}},
             {ok, Leaf, tree, None#{now := 21}},
             {ok, Leaf, tree, None#{now := 9}},
             {ok, Leaf#{source := update}, update, None#{now := 21}},

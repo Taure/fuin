@@ -152,6 +152,9 @@ verify(Suite, Public, Message, Signature) ->
 Whether a signature public key is in the one encoding RFC 9420 section 5.1.1
 allows, and for Ed25519 not of small order: such a key would verify a
 signature that no private key made. An ECDSA key is an uncompressed point.
+
+It is the form that is looked at. A key of the right form that is no point of
+the curve passes here, and no signature holds under it.
 """.
 -spec encoded(t(), binary()) -> boolean().
 encoded(#{sig := Sig}, Public) ->

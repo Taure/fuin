@@ -38,7 +38,8 @@ the host.
 ## What it found
 
 ts-mls 2.0.0 writes ECDSA signature public keys as compressed points. RFC 9420
-section 5.1.1 asks for an uncompressed point and fuin refuses the other form.
+section 5.1.1 asks for an uncompressed point and fuin refuses the other form,
+as `{error, signature_key}`.
 On suites 2, 5 and 7 the run checks that refusal first, then `interop.mjs`
 rewrites the keys ts-mls generates so the rest of the scenario can run. The
 rewrite fails loudly once ts-mls writes uncompressed keys itself.

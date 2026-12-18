@@ -187,8 +187,8 @@ credential_test_() ->
 chain(Count) ->
     [~"one" || _ <- lists:seq(1, Count)].
 
-%% A signature key that is not in the encoding of the suite is told apart
-%% from a signature that does not hold.
+%% A signature key the suite does not take, for its encoding or as an Ed25519
+%% key of small order, is told apart from a signature that does not hold.
 miscoded_test_() ->
     [
         ?_assertEqual(

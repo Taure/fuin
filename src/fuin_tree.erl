@@ -404,8 +404,8 @@ member who joins:
 - no two members share a signature key, and no two nodes share an encryption
   key;
 - every encryption key is one that can be encrypted to;
-- every leaf in use is signed by its own signature key, for this group and
-  this place in the tree;
+- every leaf in use is signed by its own signature key, which is in the
+  encoding of the suite, for this group and this place in the tree;
 - the unmerged leaves of a parent are in increasing order, each is a member
   below it, and each is also listed by every parent in use between the two;
 - every parent in use is covered by a parent hash that a member signed.
@@ -483,10 +483,12 @@ below(Index, Above) -> fuin_tree_math:below(Index, Above).
 signed(_, [], _) ->
     ok;
 signed(Suite, [{Leaf, #{signature_key := Key} = Node} | Rest], GroupId) ->
-    case {fuin_suite:encoded(Suite, Key), fuin_leaf_node:verify(Suite, Node, {GroupId, Leaf})} of
-        {true, true} -> signed(Suite, Rest, GroupId);
-        {false, _} -> {error, signature_key};
-        {true, false} -> {error, signature}
+    maybe
+        true ?= fuin_suite:encoded(Suite, Key) orelse {error, signature_key},
+        true ?= fuin_leaf_node:verify(Suite, Node, {GroupId, Leaf}) orelse {error, signature},
+        signed(Suite, Rest, GroupId)
+    else
+        {error, Reason} -> {error, Reason}
     end.
 
 chained(Suite, #{leaves := Leaves, nodes := Nodes} = Tree) ->

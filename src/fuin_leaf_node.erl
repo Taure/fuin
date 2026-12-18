@@ -64,12 +64,11 @@ no_rules() ->
 Section 7.3, as far as a leaf can be judged without the tree it goes in: a
 credential of a type the leaf itself lists, and for X.509 one to 16
 certificates and none of them empty, support for what the group requires, no
-extension it does
-not claim to know, the source that fits where it was found, a lifetime that
-holds, a signature key in the encoding of the suite, and an encryption key
-that can be encrypted to. The lifetime is that of
-a key package and is held against the time only where a key package is taken:
-a member's leaf stays in the tree long after.
+extension it does not claim to know, the source that fits where it was found,
+a lifetime that holds, a signature key in the encoding of the suite, and an
+encryption key that can be encrypted to. The lifetime is that of a key
+package and is held against the time only where a key package is taken: a
+member's leaf stays in the tree long after.
 
 It does not check the signature, see `verify/3`, nor that its keys are new to
 the tree. Nor does it ask that the capabilities list the suite of the group:
