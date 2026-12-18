@@ -267,7 +267,7 @@ gives the signed content back. On any error the caller keeps the tree it had.
 A message from an earlier epoch is opened with the tree, the sender data and
 the context of that epoch.
 
-`sender` is sender data that names a leaf the tree does not have.
+`sender` is sender data that names a leaf outside the tree.
 """.
 -spec open_private(
     fuin_suite:t(),
