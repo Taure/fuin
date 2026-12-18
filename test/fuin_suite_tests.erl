@@ -172,7 +172,13 @@ encoding(#{sig := Sig} = S) ->
     ?assertNot(fuin_suite:verify(S, <<(2 + Parity), X/binary>>, ~"message", Signature)),
     ?assertNot(fuin_suite:verify(S, <<(6 + Parity), Point/binary>>, ~"message", Signature)),
     ?assertNot(fuin_suite:verify(S, <<Public/binary, 0>>, ~"message", Signature)),
-    ?assertNot(fuin_suite:verify(S, Point, ~"message", Signature)).
+    ?assertNot(fuin_suite:verify(S, Point, ~"message", Signature)),
+    ?assert(fuin_suite:encoded(S, Public)),
+    ?assertNot(fuin_suite:encoded(S, <<(2 + Parity), X/binary>>)),
+    ?assertNot(fuin_suite:encoded(S, <<(6 + Parity), Point/binary>>)),
+    ?assertNot(fuin_suite:encoded(S, <<Public/binary, 0>>)),
+    ?assertNot(fuin_suite:encoded(S, Point)),
+    ?assertNot(fuin_suite:encoded(S, <<>>)).
 
 eddsa_size_test_() ->
     [
@@ -228,7 +234,8 @@ small_order(Key) ->
         M <- [integer_to_binary(N)],
         crypto:verify(eddsa, none, M, Forged, [Key, ed25519])
     ],
-    ?assertNot(fuin_suite:verify(S, Key, Message, Forged)).
+    ?assertNot(fuin_suite:verify(S, Key, Message, Forged)),
+    ?assertNot(fuin_suite:encoded(S, Key)).
 
 out_of_range_test() ->
     {ok, S} = fuin_suite:find(1),

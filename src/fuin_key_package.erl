@@ -126,6 +126,7 @@ is a key that can be encrypted to and is not the leaf key.
         | extensions
         | source
         | lifetime
+        | signature_key
         | invalid_key
         | signature}.
 check(#{id := Id} = Suite, KeyPackage, Rules) ->
