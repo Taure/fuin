@@ -2758,3 +2758,36 @@ set_aside_test() ->
     ?assertError(badarg, apply(fuin_group, commit, [A2, #{leave => [not_a_reference]}])),
     ?assertError(badarg, apply(fuin_group, commit, [A2, #{leave => Leave}])),
     ?assertError(badarg, apply(fuin_group, proposals, [not_a_group])).
+
+%% A signature key that is not in the encoding of the suite is told apart from
+%% a signature that does not hold, where a key package is given and where one
+%% comes in.
+miscoded_test() ->
+    {Suite, Alone} = created(2, #{}),
+    #{~"a" := A, ~"b" := B} = joined(Suite, Alone, ~"a", [~"b"], #{}),
+    {#{leaf_node := #{signature_key := <<4, Point/binary>>} = Leaf} = KeyPackage, _} = member(
+        Suite, ~"c"
+    ),
+    Half = byte_size(Point) div 2,
+    <<X:Half/binary, Y:Half/binary>> = Point,
+    Compressed = KeyPackage#{
+        leaf_node := Leaf#{signature_key := <<(2 + binary:last(Y) band 1), X/binary>>}
+    },
+    ?assertEqual(
+        {error, signature_key}, fuin_group:commit(A, #{proposals => [{add, Compressed}]})
+    ),
+    ?assertEqual({error, signature_key}, fuin_group:propose(A, {add, Compressed}, #{})),
+    ?assertEqual(
+        {error, signature_key},
+        fuin_group:handle(
+            A,
+            forged(B, {commit, #{proposals => [{proposal, {add, Compressed}}], path => undefined}}),
+            #{}
+        )
+    ),
+    {ok, {proposal, _, Ref}, Waiting} = fuin_group:handle(
+        A, forged(B, {proposal, {add, Compressed}}), #{}
+    ),
+    {ok, #{dropped := Dropped, welcome := Welcome}, _} = fuin_group:commit(Waiting, #{}),
+    ?assertEqual([Ref], Dropped),
+    ?assertEqual(undefined, Welcome).

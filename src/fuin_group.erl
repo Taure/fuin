@@ -287,6 +287,7 @@ member.
     | too_large
     | duplicate_key
     | invalid_key
+    | signature_key
     | credential
     | capabilities
     | extensions

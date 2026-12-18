@@ -66,7 +66,8 @@ credential of a type the leaf itself lists, and for X.509 one to 16
 certificates and none of them empty, support for what the group requires, no
 extension it does
 not claim to know, the source that fits where it was found, a lifetime that
-holds, and an encryption key that can be encrypted to. The lifetime is that of
+holds, a signature key in the encoding of the suite, and an encryption key
+that can be encrypted to. The lifetime is that of
 a key package and is held against the time only where a key package is taken:
 a member's leaf stays in the tree long after.
 
@@ -75,10 +76,19 @@ the tree. Nor does it ask that the capabilities list the suite of the group:
 section 7.3 does not, and key packages in use leave it out.
 """.
 -spec suits(fuin_suite:t(), fuin_wire:leaf_node(), place(), rules()) ->
-    ok | {error, credential | capabilities | extensions | source | lifetime | invalid_key}.
+    ok
+    | {error,
+        credential
+        | capabilities
+        | extensions
+        | source
+        | lifetime
+        | signature_key
+        | invalid_key}.
 suits(Suite, Leaf, Place, #{required := Required, now := Now}) ->
     #{
         encryption_key := Key,
+        signature_key := SignatureKey,
         credential := Credential,
         capabilities := Capabilities,
         source := Source,
@@ -91,6 +101,7 @@ suits(Suite, Leaf, Place, #{required := Required, now := Now}) ->
         ok ?= check(capable(Capabilities, claimed(Extensions)), extensions),
         ok ?= check(placed(Source, Place), source),
         ok ?= check(Place =/= key_package orelse alive(Source, Now), lifetime),
+        ok ?= check(fuin_suite:encoded(Suite, SignatureKey), signature_key),
         check(fuin_hpke:valid(Suite, Key), invalid_key)
     end.
 

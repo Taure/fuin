@@ -186,3 +186,35 @@ credential_test_() ->
 
 chain(Count) ->
     [~"one" || _ <- lists:seq(1, Count)].
+
+%% A signature key that is not in the encoding of the suite is told apart
+%% from a signature that does not hold.
+miscoded_test_() ->
+    [
+        ?_assertEqual(
+            {error, signature_key},
+            fuin_key_package:check(suite(Id), miscoded(suite(Id)), fuin_leaf_node:no_rules())
+        )
+     || Id <- [2, 5, 7]
+    ] ++
+        [
+            ?_test(begin
+                {#{leaf_node := Leaf} = KeyPackage, _} = made(suite(Id)),
+                ?assertEqual(
+                    {error, signature_key},
+                    fuin_key_package:check(
+                        suite(Id),
+                        KeyPackage#{leaf_node := Leaf#{signature_key := Key}},
+                        fuin_leaf_node:no_rules()
+                    )
+                )
+            end)
+         || {Id, Key} <- [{1, <<0:256>>}, {1, <<>>}, {4, <<0:256>>}, {2, <<4, 0:256>>}]
+        ].
+
+%% A key package whose ECDSA signature key is a compressed point.
+miscoded(Suite) ->
+    {#{leaf_node := #{signature_key := <<4, Point/binary>>} = Leaf} = KeyPackage, _} = made(Suite),
+    Half = byte_size(Point) div 2,
+    <<X:Half/binary, Y:Half/binary>> = Point,
+    KeyPackage#{leaf_node := Leaf#{signature_key := <<(2 + binary:last(Y) band 1), X/binary>>}}.

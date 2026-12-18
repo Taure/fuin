@@ -110,6 +110,16 @@ suits_test_() ->
             {{error, source}, Leaf#{source := update}, commit, None},
             {{error, source}, Leaf#{source := {commit, ~"hash"}}, key_package, None},
             {{error, source}, Leaf#{source := {commit, ~"hash"}}, update, None},
+            {{error, signature_key}, Leaf#{signature_key := <<0:256>>}, tree, None},
+            {{error, signature_key}, Leaf#{signature_key := ~"not a key"}, key_package, None},
+            {{error, signature_key}, Leaf#{signature_key := <<>>, source := update}, update, None},
+            {{error, source}, Leaf#{signature_key := <<>>}, commit, None},
+            {
+                {error, signature_key},
+                Leaf#{signature_key := <<>>, encryption_key := <<>>},
+                tree,
+                None
+            },
             {{error, credential}, Leaf#{credential := {x509, [~"certificate"]}}, tree, None},
             {ok, Certified#{credential := {x509, [~"certificate"]}}, tree, None},
             {ok, Certified#{credential := {x509, [~"certificate", ~"issuer"]}}, tree, None},

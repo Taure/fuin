@@ -21,7 +21,8 @@ error through, because both would put the key in the stack trace.
     open/5,
     key_pair/1,
     sign/3,
-    verify/4
+    verify/4,
+    encoded/2
 ]).
 
 -export_type([t/0, kem/0, hash/0, aead/0, sig/0]).
@@ -135,26 +136,33 @@ sign(Suite, Private, Message) ->
     end.
 
 -doc """
-Refuses a public key that is not in the one encoding RFC 9420 section 5.1.1
-allows, and an Ed25519 key of small order, which would verify a signature that
-no private key made.
+Refuses a public key that `encoded/2` refuses.
 """.
 -spec verify(t(), binary(), binary(), binary()) -> boolean().
-verify(#{sig := Sig} = Suite, Public, Message, Signature) ->
+verify(Suite, Public, Message, Signature) ->
     {Type, Digest, Curve} = scheme(Suite),
     try
-        encoded(Sig, Public) andalso
+        encoded(Suite, Public) andalso
             crypto:verify(Type, Digest, Message, Signature, [Public, Curve])
     catch
         error:_ -> false
     end.
 
-encoded(ed25519, <<Y:256/little>>) -> not small_order(Y band (1 bsl 255 - 1));
-encoded(ed448, <<_:57/binary>>) -> true;
-encoded(p256, <<4, _:64/binary>>) -> true;
-encoded(p384, <<4, _:96/binary>>) -> true;
-encoded(p521, <<4, _:132/binary>>) -> true;
-encoded(_, _) -> false.
+-doc """
+Whether a signature public key is in the one encoding RFC 9420 section 5.1.1
+allows, and for Ed25519 not of small order: such a key would verify a
+signature that no private key made. An ECDSA key is an uncompressed point.
+""".
+-spec encoded(t(), binary()) -> boolean().
+encoded(#{sig := Sig}, Public) ->
+    formed(Sig, Public).
+
+formed(ed25519, <<Y:256/little>>) -> not small_order(Y band (1 bsl 255 - 1));
+formed(ed448, <<_:57/binary>>) -> true;
+formed(p256, <<4, _:64/binary>>) -> true;
+formed(p384, <<4, _:96/binary>>) -> true;
+formed(p521, <<4, _:132/binary>>) -> true;
+formed(_, _) -> false.
 
 small_order(Y) when Y >= ?P25519 -> true;
 small_order(0) -> true;

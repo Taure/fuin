@@ -415,7 +415,14 @@ Nor does it tie a leaf from a key package to its place in the tree: only the
 tree hash the group signed does that.
 """.
 -spec validate(fuin_suite:t(), t(), binary()) ->
-    ok | {error, duplicate_key | invalid_key | unmerged_leaves | signature | parent_hash}.
+    ok
+    | {error,
+        duplicate_key
+        | invalid_key
+        | unmerged_leaves
+        | signature_key
+        | signature
+        | parent_hash}.
 validate(Suite, Tree, GroupId) ->
     maybe
         ok ?= distinct(Tree),
@@ -475,10 +482,11 @@ below(Index, Above) -> fuin_tree_math:below(Index, Above).
 
 signed(_, [], _) ->
     ok;
-signed(Suite, [{Leaf, Node} | Rest], GroupId) ->
-    case fuin_leaf_node:verify(Suite, Node, {GroupId, Leaf}) of
-        true -> signed(Suite, Rest, GroupId);
-        false -> {error, signature}
+signed(Suite, [{Leaf, #{signature_key := Key} = Node} | Rest], GroupId) ->
+    case {fuin_suite:encoded(Suite, Key), fuin_leaf_node:verify(Suite, Node, {GroupId, Leaf})} of
+        {true, true} -> signed(Suite, Rest, GroupId);
+        {false, _} -> {error, signature_key};
+        {true, false} -> {error, signature}
     end.
 
 chained(Suite, #{leaves := Leaves, nodes := Nodes} = Tree) ->
