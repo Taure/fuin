@@ -163,7 +163,9 @@ async function certified() {
     const part = (v) => Buffer.from(v, "base64url");
     return jwk.kty === "OKP" ? part(jwk.x) : Buffer.concat([Buffer.from([4]), part(jwk.x), part(jwk.y)]);
   };
-  const judged = ({ credential, signaturePublicKey }) => {
+  const scheme = { Ed25519: "Ed25519", Ed448: "Ed448", P256: "P-256", P384: "P-384", P521: "P-521" }[suiteName.split("_").pop()];
+  const judged = ({ credential, signaturePublicKey, oldCredential }) => {
+    if (oldCredential && oldCredential.credential.credentialType !== credential.credentialType) return "a credential of another type than before";
     if (credential.credentialType === mls.defaultCredentialTypes.basic) return undefined;
     if (credential.credentialType !== mls.defaultCredentialTypes.x509) return "an unknown credential type";
     const [first, last, ...more] = credential.certificates;
@@ -171,6 +173,9 @@ async function certified() {
     if (hex(last) !== hex(rootBytes)) return "another root";
     const cert = new crypto.X509Certificate(first);
     if (!cert.checkIssued(root) || !cert.verify(root.publicKey)) return "not signed by the root";
+    const now = Date.now();
+    if (now < Date.parse(cert.validFrom) || now > Date.parse(cert.validTo)) return "outside its validity";
+    if (cert.publicKey.export({ format: "jwk" }).crv !== scheme) return "a key of another scheme";
     if (hex(subjectKey(cert)) !== hex(signaturePublicKey)) return "the certificate holds another key";
     checked++;
     return undefined;
@@ -261,6 +266,9 @@ async function certified() {
   put("c8_commit", wire(c.commit));
   put("c8_auth", auth(heidiState));
   await tell(heidiState, "c8_msg", "last from heidi");
+  // Two in the tree of fuin's Welcome, the leaf of each commit from fuin, and
+  // fuin's key package when it is taken and again when it is committed.
+  if (checked !== 6) throw new Error("X.509 credentials checked: " + checked + ", not 6");
   console.log("ts-mls ok: " + checked + " X.509 credentials checked against the root");
 }
 

@@ -76,9 +76,11 @@ is.
 The working group's vectors and its interop harness hold no X.509
 credential, so neither shows the wire form, and OpenMLS and mls-rs have not
 read one from fuin. ts-mls has, on all seven suites: `interop/ts-mls` runs
-groups whose members hold certificates under a root made for the run, with
-each side checking the certificates of the other as a caller is to, and a
-member with a basic credential beside them.
+groups whose members hold certificates under a root made for the run, and
+a member with a basic credential beside them. Each side checks that the
+first certificate of a credential is signed by that root and holds the
+signature key of the leaf. Who a certificate names, revocation and longer
+chains are not tried.
 
 A new certificate costs a commit from outside. An Update that brings a new
 credential can be added to `propose/3` and `commit/2` without changing the
