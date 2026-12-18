@@ -15,11 +15,13 @@ someone has to be (a member, one who was removed, a holder of a GroupInfo,
 the delivery service, anyone on the wire), what they gain, and how to
 reproduce it. A failing test is the best report there is.
 
-You will get an answer in the advisory thread within seven days. A fix is
+You should get an answer in the advisory thread within seven days. A fix is
 released as a new version, and the advisory is published with it, with
-credit to you unless you would rather not be named. An advisory with no fix
-after 90 days is published all the same, unless more time is agreed in the
-thread.
+credit to you unless you would rather not be named.
+
+An advisory with no fix 90 days after the report is published all the same,
+by the maintainer. It says which versions are affected and what to avoid,
+and not how to reproduce it. More time can be agreed in the thread.
 
 ## Supported versions
 
