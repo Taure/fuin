@@ -13,6 +13,17 @@ the receiver compares its epoch authenticator with the committer's.
   pre-shared key.
 - ts-mls creates a group and fuin joins from the Welcome. Then application
   messages and one commit each way.
+- Both again with X.509 credentials. fuin's half makes a root for the run
+  and signs a certificate for the signature key of each member. A credential
+  is that certificate and the root. Neither library opens a certificate, so
+  each half does what a caller is to do with every credential it meets:
+  the first certificate is signed by the root and holds the signature key of
+  the leaf. The group fuin creates also takes a member with a basic
+  credential, and refuses a key package that does not list X.509.
+
+ts-mls makes no certificates, so its members get their signature keys from
+fuin's half through the volume, private key and all. They are keys of the
+run and nothing else.
 
 ```sh
 interop/ts-mls/run.sh        # all seven cipher suites

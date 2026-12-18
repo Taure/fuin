@@ -73,10 +73,12 @@ certificates of someone else. That is the same failure as a basic name taken
 on trust, and it looks like more than it is. The docs say so where the option
 is.
 
-Nothing here is checked against another implementation. The working group's
-vectors and its interop harness hold no X.509 credential, so the wire form is
-held by the round trip tests alone. The first exchange with another
-implementation is where to find out.
+The working group's vectors and its interop harness hold no X.509
+credential, so neither shows the wire form, and OpenMLS and mls-rs have not
+read one from fuin. ts-mls has, on all seven suites: `interop/ts-mls` runs
+groups whose members hold certificates under a root made for the run, with
+each side checking the certificates of the other as a caller is to, and a
+member with a basic credential beside them.
 
 A new certificate costs a commit from outside. An Update that brings a new
 credential can be added to `propose/3` and `commit/2` without changing the
