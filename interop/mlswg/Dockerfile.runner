@@ -10,17 +10,22 @@ COPY upstream/interop interop
 # Two faults in how the runner pairs clients when it has more than one: it
 # loses pairings for four members or more, and it looks a client up by its
 # place among those that support the suite. Each line must be there to fix.
-# And one change: with -random it keeps no record of the calls it made. It
-# prints that record with the results, and for the scenario of hundreds of
-# members it is some 50 MB a run, held in memory for every run until the end.
+# And two changes to the record it keeps of the calls it made, which it
+# prints with the results. With -random it keeps none: for the scenario of
+# hundreds of members it is some 50 MB a run, held in memory for every run
+# until the end. Otherwise it prints the record of a run that stopped at a
+# step and of no other: for one file the records of every run came to 63 MB.
 RUN sed -i \
         -e 's/out = append(out, append(tuple, v))/out = append(out, append(append([]int(nil), tuple...), v))/' \
         -e 's/p\.clients\[combo\[i\]\]/p.clients[clients[combo[i]]]/' \
         -e 's/^\tconfig\.transcript = append(config\.transcript, RPCTranscriptEntry{actor, rpc, request, response})$/\tif !randomOpt { config.transcript = append(config.transcript, RPCTranscriptEntry{actor, rpc, request, response}) }/' \
+        -e 's/^\t\tresult\.Transcript = config\.transcript$/\t\tif err != nil { result.Transcript = config.transcript }/' \
         interop/test-runner/main.go \
     && grep -qF 'append(append([]int(nil), tuple...), v)' interop/test-runner/main.go \
     && grep -qF 'p.clients[clients[combo[i]]]' interop/test-runner/main.go \
     && grep -qF 'if !randomOpt { config.transcript = append(' interop/test-runner/main.go \
+    && grep -qF 'if err != nil { result.Transcript = config.transcript }' interop/test-runner/main.go \
+    && [ "$(grep -c 'result\.Transcript = ' interop/test-runner/main.go)" -eq 1 ] \
     && ! grep -qF 'append(tuple, v))' interop/test-runner/main.go \
     && ! grep -qF 'p.clients[combo[i]]' interop/test-runner/main.go \
     && [ "$(grep -c 'config\.transcript = append(' interop/test-runner/main.go)" -eq 1 ]

@@ -83,8 +83,8 @@ the runner and the scenarios.
    argument, and a call to it that times out does not carry the request on.
    The private keys of a key package are not handed to the runner, though
    the protocol has fields for them: no scenario that is run reads them.
-   What the runner prints does hold secrets of the run, PSKs and exported
-   secrets among them. They are throwaway, and `run/` is not to be uploaded
+   What the runner prints of a run that stopped does hold secrets of the
+   run, PSKs and exported secrets among them. They are throwaway, and `run/` is not to be uploaded
    as an artifact all the same.
 
 9. **Another implementation is a container of its own.** `run.sh openmls`
@@ -118,12 +118,37 @@ the runner and the scenarios.
     to be drawn. One more line of the runner is changed where
     it is built: in that mode it keeps no record of the calls it made. It
     prints the record with the results, some 50 MB a run, and holds all of
-    them until the end, which is past both the 64 MB the host reads and the
+    them until the end, which is past both what the host reads and the
     memory the container gets. The draw is the runner's and it takes no
     seed, so two runs of `run.sh` do not hand the members out alike, and a
     failure may not come back. It is a finding until it is explained, and
     not one to run again until it passes. The result names who got which
     member, and the next run removes it.
+12. **A run is held to its suite.** The check is told which suites the
+    runner was asked for. A run on another fails, and so does a suite with
+    more or fewer runs than its share. The count alone did not show it: two
+    runs that both said suite 5 passed for suite 2.
+13. **The record of the calls is printed for a run that stopped.** The
+    runner keeps every call of a run and prints them all with the results.
+    Nothing here reads them, and against mls-rs they made the result of one
+    scenario file 63 MB, under the limit by one more scenario. One more
+    line of the runner is changed where it is built: it prints the record
+    of a run that stopped at a step, which is where it is of use, and of no
+    other. The largest result is then under 1 MB against itself and under
+    8 MB against mls-rs. The host still reads 64 MB: were most runs of a
+    file to stop, their records are what is wanted, and they come to that.
+    Of the failures the check finds it prints the first hundred.
+14. **A pull request runs `deep_random` on one suite.** It is most of the
+    time of a run, and what it shows is how a large tree is kept, which
+    does not hang on the suite. `run.sh` takes a number and runs the
+    scenario on the suite at that place among those of the run, counted
+    round, and three on from there against mls-rs, so that the two runs
+    of seven suites take two of them. CI gives it the number of the run for
+    a pull request: the suite changes from run to run and stays for a run
+    that is made again. It gives it nothing on `main` and for a run by
+    hand, where the scenario runs on every suite. A fault that shows on one
+    suite only may so reach `main` before it is seen. It is seen there, on
+    the push, and the release of that merge does not wait for it.
 
 ## Consequences
 
@@ -144,9 +169,9 @@ and one scenario of our own. In the other two it refuses a part.
   in the group, and every one passes. Of the other two, 1792 runs: 672 pass
   and 1120 end with the refusal.
 
-`deep_random` passes the one way the runner draws: 14 runs against itself, 6
-with OpenMLS and 14 with mls-rs, about half the members fuin in each of the
-last two. They are not in the counts above.
+`deep_random` passes the one way the runner draws, on every suite: 14 runs
+against itself, 6 with OpenMLS and 14 with mls-rs, about half the members
+fuin in each of the last two. They are not in the counts above.
 
 That is live interop through the working group's harness, with two other
 implementations, on every suite with one of them. It is what stage 9 of

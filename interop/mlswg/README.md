@@ -14,6 +14,12 @@ interop/mlswg/run.sh mls-rs     # fuin against mls-rs, all seven suites
 
 It needs Docker. The results of each scenario file are in `run/`.
 
+`deep_random` takes most of the time. With `FUIN_DRAWN_SUITE` set to a number
+it runs on one suite: the one at that place among the suites of the run,
+counted round, and three on from there against mls-rs. CI sets it to the
+number of the run for a pull request, and leaves it out on `main`, where it
+runs on every suite.
+
 ## What runs
 
 Every scenario runs once with the handshake as PublicMessage and once as
@@ -61,6 +67,10 @@ The scenario files:
   finding until it is explained. The result in `run/` names who got which
   member, and the next run removes it.
 
+The check knows the runs to expect before the runner says anything: how
+many, on which suites and how many on each, that no two are the same, and
+how many have both clients.
+
 ## What does not
 
 - `branch`, `external_proposals` and `reinit` need ReInit, branching or
@@ -82,8 +92,9 @@ and mls-rs are Rust code and their own.
   commit and checks each file against a hash. None of it is in this
   repository, which carries no licence for it.
 - The runner is built in a container. Its Go modules are checked against
-  `go.sum`. Two faults in how it pairs clients are fixed there, and when it
-  draws it keeps no record of its calls, see ADR 0004.
+  `go.sum`. Two faults in how it pairs clients are fixed there, and it
+  prints the record of its calls for a run that stopped at a step and no
+  other, see ADR 0004.
 - OpenMLS and mls-rs are each built in a container from the commit its file
   in `peers/` names. The crates are fetched against a lock file and compiled
   with no network, since compiling runs their code. mls-rs keeps no lock
@@ -104,8 +115,9 @@ and mls-rs are Rust code and their own.
   can write.
 - The images are pinned by digest.
 
-`run/` holds the secrets of the run: the runner prints every call, but for
-the scenario it draws. They are throwaway. Do not upload it as an artifact.
+`run/` holds secrets of the run: the runner prints every call of a run that
+stopped, but for the scenario it draws. They are throwaway. Do not upload it
+as an artifact.
 
 ## The client
 
