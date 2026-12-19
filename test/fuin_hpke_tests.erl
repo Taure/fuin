@@ -141,12 +141,23 @@ context(Suite) ->
         end
      || _ <- [1, 2, 3]
     ],
+    %% What is not a context of this suite is refused before the key is
+    %% looked at, so a bad key does not get to answer first.
     {Public, _} = fuin_hpke:derive_key_pair(Suite, crypto:strong_rand_bytes(66)),
+    #{id := Id} = Suite,
+    Other = fuin_hpke:context(suite(Id rem 7 + 1), ~"info"),
     [
-        ?assertError(
-            badarg, apply(fuin_hpke, seal_to, [Suite, Public, Not, ~"aad", ~"plaintext"])
-        )
-     || Not <- [~"info", {context, info}, {info, ~"info"}, undefined]
+        ?assertError(badarg, apply(fuin_hpke, seal_to, [Suite, Key, Not, ~"aad", ~"plaintext"]))
+     || Key <- [Public, <<>>],
+        Not <- [
+            ~"info",
+            {context, ~"info"},
+            {context, Id, info},
+            {context, info},
+            {info, ~"info"},
+            Other,
+            undefined
+        ]
     ].
 
 derived_size_test_() ->

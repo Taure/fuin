@@ -32,10 +32,10 @@ and so is an all-zero shared secret (RFC 9180 section 7.1.4).
 -type key_pair() :: {Public :: binary(), Private :: binary()}.
 
 -doc """
-The part of the key schedule that the info alone decides: `context/2` makes
-it, `seal_to/5` takes it. It holds nothing secret.
+The part of the key schedule that the info alone decides, for one suite:
+`context/2` makes it, `seal_to/5` takes it. It holds nothing secret.
 """.
--opaque context() :: {context, binary()}.
+-opaque context() :: {context, 1..7, binary()}.
 
 -doc """
 DeriveKeyPair of RFC 9180 section 7.1.3 for the KEM of the suite. The same
@@ -141,23 +141,20 @@ The info is hashed into it, so for one info and many recipients it is made
 once and given to `seal_to/5`.
 """.
 -spec context(fuin_suite:t(), Info :: binary()) -> context().
-context(Suite, Info) ->
-    #{hash := Hash} = Suite,
-    Id = id(Suite),
-    PskIdHash = labeled_extract(Hash, Id, <<>>, ~"psk_id_hash", <<>>),
-    InfoHash = labeled_extract(Hash, Id, <<>>, ~"info_hash", Info),
-    {context, <<0, PskIdHash/binary, InfoHash/binary>>}.
+context(#{id := SuiteId} = Suite, Info) ->
+    {context, SuiteId, hashed(Suite, Info)}.
 
 -doc """
 `seal/5` with the context of its info made before. Fails with `badarg` for
-anything that `context/2` did not make.
+what is not a context, and for one made for another suite, before anything
+is encrypted.
 """.
 -spec seal_to(fuin_suite:t(), binary(), context(), binary(), binary()) ->
     {ok, Enc :: binary(), Ciphertext :: binary()} | {error, invalid_key}.
-seal_to(Suite, Recipient, Made, Aad, Plaintext) ->
-    Context =
-        case Made of
-            {context, Bytes} when is_binary(Bytes) -> Bytes;
+seal_to(Suite, Recipient, Context, Aad, Plaintext) ->
+    Bytes =
+        case {Suite, Context} of
+            {#{id := SuiteId}, {context, SuiteId, Hashed}} when is_binary(Hashed) -> Hashed;
             _ -> error(badarg)
         end,
     Kem = kem(Suite),
@@ -165,7 +162,7 @@ seal_to(Suite, Recipient, Made, Aad, Plaintext) ->
     maybe
         {ok, Dh} ?= dh(Kem, Recipient, Ephemeral),
         Shared = shared(Kem, Dh, <<Enc/binary, Recipient/binary>>),
-        {Key, Nonce} = schedule(Suite, Shared, Context),
+        {Key, Nonce} = schedule(Suite, Shared, Bytes),
         {ok, Enc, fuin_suite:seal(Suite, Key, Nonce, Aad, Plaintext)}
     end.
 
@@ -178,8 +175,7 @@ open(Suite, Enc, Private, Info, Aad, Ciphertext) ->
     maybe
         {ok, Dh} ?= dh(Kem, Enc, Private),
         Shared = shared(Kem, Dh, <<Enc/binary, Public/binary>>),
-        {context, Context} = context(Suite, Info),
-        {Key, Nonce} = schedule(Suite, Shared, Context),
+        {Key, Nonce} = schedule(Suite, Shared, hashed(Suite, Info)),
         fuin_suite:open(Suite, Key, Nonce, Aad, Ciphertext)
     end.
 
@@ -260,16 +256,24 @@ schedule(Suite, Shared, Context) ->
 
 exported(Suite, Shared, Info, Exported, Length) ->
     {Hash, Id, Secret} = scheduled(Suite, Shared),
-    {context, Context} = context(Suite, Info),
+    Context = hashed(Suite, Info),
     Exporter = labeled_expand(Hash, Id, Secret, ~"exp", Context, fuin_hkdf:nh(Hash)),
     labeled_expand(Hash, Id, Exporter, ~"sec", Exported, Length).
 
 scheduled(Suite, Shared) ->
     #{hash := Hash} = Suite,
-    Id = id(Suite),
+    Id = suite_id(Suite),
     {Hash, Id, labeled_extract(Hash, Id, Shared, ~"secret", <<>>)}.
 
-id(#{kem := Kem, hash := Hash, aead := Aead}) ->
+%% The key schedule context of base mode, section 5.1.
+hashed(Suite, Info) ->
+    #{hash := Hash} = Suite,
+    Id = suite_id(Suite),
+    PskIdHash = labeled_extract(Hash, Id, <<>>, ~"psk_id_hash", <<>>),
+    InfoHash = labeled_extract(Hash, Id, <<>>, ~"info_hash", Info),
+    <<0, PskIdHash/binary, InfoHash/binary>>.
+
+suite_id(#{kem := Kem, hash := Hash, aead := Aead}) ->
     <<"HPKE", (kem_id(Kem)):16, (kdf_id(Hash)):16, (aead_id(Aead)):16>>.
 
 private(Kem, Prk) when Kem =:= x25519; Kem =:= x448 ->

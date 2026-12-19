@@ -86,8 +86,8 @@ encrypt_with_label(Suite, Public, Label, Context, Plaintext) ->
 
 -doc """
 What `encrypt_to/4` takes in place of the label and the context of
-`encrypt_with_label/5`. For one context and many public keys it is made once:
-the context is hashed when this is made, not for every key.
+`encrypt_with_label/5`, for one suite. For one context and many public keys
+it is made once: the context is hashed into it here, not for every key.
 """.
 -spec encryption_context(fuin_suite:t(), binary(), binary()) -> fuin_hpke:context().
 encryption_context(Suite, Label, Context) ->
@@ -96,8 +96,8 @@ encryption_context(Suite, Label, Context) ->
 -doc "EncryptWithLabel with the label and the context from `encryption_context/3`.".
 -spec encrypt_to(fuin_suite:t(), binary(), fuin_hpke:context(), binary()) ->
     {ok, KemOutput :: binary(), Ciphertext :: binary()} | {error, invalid_key}.
-encrypt_to(Suite, Public, Made, Plaintext) ->
-    fuin_hpke:seal_to(Suite, Public, Made, <<>>, Plaintext).
+encrypt_to(Suite, Public, Context, Plaintext) ->
+    fuin_hpke:seal_to(Suite, Public, Context, <<>>, Plaintext).
 
 -doc "DecryptWithLabel, section 5.1.3.".
 -spec decrypt_with_label(fuin_suite:t(), binary(), binary(), binary(), binary(), binary()) ->
