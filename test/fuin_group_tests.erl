@@ -405,7 +405,7 @@ extensions_test() ->
     {Suite, Alone} = created(1, #{}),
     Two = joined(Suite, Alone, ~"a", [~"b"], #{}),
     {Set, undefined} = committed(Two, ~"a", #{
-        proposals => [{extensions, [Required([3], [1], [1]), {5, <<>>}]}]
+        proposals => [{extensions, [Required([3], [1], [1]), {5, <<0>>}]}]
     }),
     Three = chatted(joined(Suite, Set, ~"b", [~"c"], #{})),
     A = maps:get(~"a", Three),
@@ -428,7 +428,7 @@ extensions_test() ->
     ],
     ?assertEqual(
         {error, proposals},
-        fuin_group:commit(A, #{proposals => [{extensions, []}, {extensions, [{5, <<>>}]}]})
+        fuin_group:commit(A, #{proposals => [{extensions, []}, {extensions, [{5, <<0>>}]}]})
     ),
     {Cleared, undefined} = committed(Three, ~"c", #{proposals => [{extensions, []}]}),
     chatted(Cleared),
@@ -929,7 +929,7 @@ dropped_test_() ->
                     {commit, 0}, {commit, 0}
                 ]},
             {"two sets of extensions", ~"a",
-                [{~"b", {extensions, []}}, {~"c", {extensions, [{5, <<>>}]}}], 1, [
+                [{~"b", {extensions, []}}, {~"c", {extensions, [{5, <<0>>}]}}], 1, [
                     {commit, 0}, {commit, 0}
                 ]},
             {"two key packages of one client", ~"a",
@@ -1419,7 +1419,7 @@ unsent_test_() ->
             ?_assertEqual({error, Reason}, fuin_group:commit(A, #{proposals => [Proposal]}))
         ]
      || {Reason, Proposal} <- [
-            {malformed, {extensions, [{5, <<>>}, {5, <<>>}]}},
+            {malformed, {extensions, [{5, <<0>>}, {5, <<0>>}]}},
             {malformed, {extensions, [{3, <<0, 0, 0>>}, {3, <<0, 0, 0>>}]}},
             {extensions, {extensions, [{7, <<>>}]}},
             {proposals, {remove, 9}},
@@ -1436,13 +1436,13 @@ unsent_test_() ->
             ?_assertEqual(
                 {error, malformed},
                 fuin_group:commit(A, #{
-                    proposals => [{remove, 1}, {extensions, [{5, <<>>}, {5, <<>>}]}]
+                    proposals => [{remove, 1}, {extensions, [{5, <<0>>}, {5, <<0>>}]}]
                 })
             ),
             ?_assertEqual(
                 {error, extensions},
                 fuin_group:create(Suite, ~"g", KeyPackage, Mine, #{
-                    extensions => [{5, <<>>}, {5, <<>>}]
+                    extensions => [{5, <<0>>}, {5, <<0>>}]
                 })
             )
         ].
@@ -1655,7 +1655,7 @@ sifted_test_() ->
                 [{{~"b", {extensions, [{3, Unknown}]}}, go}, {{~"c", {add, Fourth}}, stay}], #{}},
             {"extensions of the one who commits", Three,
                 [{{~"b", {psk, ~"unknown"}}, go}, {{~"c", update}, stay}], #{
-                    proposals => [{extensions, [{5, <<>>}]}]
+                    proposals => [{extensions, [{5, <<0>>}]}]
                 }},
             {"an Update that claims more than its capabilities", Three,
                 [{Claiming, go}, {{~"b", {add, Fourth}}, stay}], #{}},
