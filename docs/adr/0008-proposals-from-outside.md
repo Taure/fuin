@@ -39,7 +39,11 @@ and nothing else of the group.
    `new_member => true` it gives `unsupported`, as a commit from outside does
    without `external` ([ADR 0006](0006-external-commits.md)). With it the key
    package is checked on the way in, as for an Add made here, so that what
-   cannot be committed does not wait.
+   cannot be committed does not wait. The members of a group take these by
+   one rule. A commit names the Add by its reference, so a member that
+   refused it, or never got it, cannot follow that commit and gets
+   `unknown_proposal`. Whether the one who asks may come in is judged before
+   committing, with `proposals/1` and `leave`.
 3. **What they may send is held.** An external sender: Add, Remove, PSK,
    ReInit, group context extensions. One who asks: an Add of the key package
    whose key signed the message. Anything else, an Update or a commit among
@@ -51,8 +55,11 @@ and nothing else of the group.
 5. **The list is read.** The body of `external_senders` is decoded where a
    group context comes in or changes: at creation, a join, an entry from a
    GroupInfo, and in a proposal of new extensions. One that does not decode,
-   or is there twice, gives `extensions`. A signature key in it that is not
-   one of the suite is found when it is used, and gives `signature_key`.
+   or is there twice, gives `extensions`. So does a credential in it that no
+   leaf may hold: an X.509 chain that is empty, longer than 16 or holds an
+   empty certificate ([ADR 0007](0007-x509-credentials.md)). A signature key
+   in it that is not one of the suite is found when it is used, and gives
+   `signature_key`.
 6. **Whom the list names is the caller's.** Section 5.3.1 has the
    credential of an external sender judged when it is listed. That is the
    same judging as of a member's credential, and it is left where ADR 0003
@@ -78,12 +85,26 @@ the say of a member.
 
 The signature of a sender outside covers the group id and the epoch, not the
 group context. A proposal is good for any group with that id in that epoch
-that lists that key. Group ids that are random and long, which the RFC asks
-for, keep that to one group.
+that lists that key, and a request to be added for any such group that takes
+them: no list ties it to one. Group ids that are random and long, which the
+RFC asks for, keep that to one group.
 
 A caller that sets `new_member => true` for everything lets anyone fill the
-list of what waits, up to the limit of ADR 0003, with valid key packages.
-The delivery service is where to hold that back.
+list of what waits, up to the limit of ADR 0003. One key package is enough
+for that: the same Add with other authenticated data is another proposal.
+A proposal from outside has no membership tag either, so whoever carries one
+signed with ECDSA can make a second that verifies. Neither does more than
+dropping the message would. The delivery service is where to hold it back.
+
+A member whose `new_member` differs from the others' is left behind by the
+first commit that names such an Add. A commit made here could carry the Add
+itself and not its reference, and every member could follow it whatever it
+did with the request. That is not done here: it changes what `dropped` and
+`leave` mean for one kind of proposal, and is left for a later decision.
+
+A group kept from before this, whose list of external senders does not
+decode, can no longer commit or follow a commit: every such call gives
+`extensions`. No group made or joined with this library since has one.
 
 The working group's interop harness has eight scenarios for this. Seven run,
 with fuin as member, as external signer and as the one who asks, against

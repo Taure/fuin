@@ -25,8 +25,7 @@ An answer never carries a secret, so the private keys the harness has room
 for in the answer to one who asks to be added are left empty: the runner
 keeps them and gives them to no one.
 
-A failure is the atom fuin gave, and a crash A failure is the atom fuin gave, and a crash
-is the name of the function it happened in.
+A failure is the atom fuin gave, and a crash is the name of the function it happened in.
 """.
 
 -export([new/0, call/3]).
@@ -378,10 +377,10 @@ handshake(Bin, Wire) ->
         {ok, {Wire, _} = Message} ->
             {ok, Message};
         {ok, {public_message, #{content := #{sender := Sender}}} = Message} when
-            Sender =:= new_member_commit;
-            Sender =:= new_member_proposal;
-            element(1, Sender) =:= external
+            Sender =:= new_member_commit; Sender =:= new_member_proposal
         ->
+            {ok, Message};
+        {ok, {public_message, #{content := #{sender := {external, _}}}} = Message} ->
             {ok, Message};
         {ok, _} ->
             {error, wire};

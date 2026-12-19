@@ -195,7 +195,10 @@ There is no `now` here either, for the same reason as in `join/4`.
 - `new_member`: `true` takes an Add proposal that someone outside the group
   sent for itself. Without it such a proposal is refused: anyone who knows
   the group and its epoch can send one, and each that is taken waits with the
-  others until a commit.
+  others until a commit. The members of a group take these by one rule: a
+  commit names such an Add by its reference, and a member that refused it, or
+  never got it, cannot follow that commit. Whether the one who asks may come
+  in is judged before committing, with `leave`, not here.
 """.
 -type handle_options() :: #{
     psks => #{binary() => binary()},
@@ -844,8 +847,9 @@ entering(_) ->
 -doc """
 Takes a message of the group: a PublicMessage or a PrivateMessage.
 
-A proposal is checked for who sent it and kept until a commit names it. A
-commit is checked in full and moves the group to the next epoch. A commit that
+A proposal is checked for who sent it and kept until a commit names it. One
+from outside the group is taken from a sender the group lists, and from
+someone who asks to be added only with `new_member`. A commit is checked in full and moves the group to the next epoch. A commit that
 was made here and comes back from the delivery service as a PublicMessage
 moves the group to what was staged; one sent as a PrivateMessage cannot be
 opened by its sender, so use `merge/1`.
@@ -924,14 +928,15 @@ opened(
 ) ->
     %% The key is the one the key package brings, as for a commit from
     %% outside: the signature shows that whoever asks holds it, and no more.
-    #{suite := Suite, context := #{extensions := Extensions} = Context} = Group,
+    %% The key package is held to what an Add made here is, so that what no
+    %% commit could take does not wait.
+    #{suite := Suite, context := Context} = Group,
     #{leaf_node := #{signature_key := PublicKey}} = KeyPackage,
     maybe
         ok ?= check(maps:get(new_member, Opts, false), unsupported),
         ok ?= check(fuin_suite:encoded(Suite, PublicKey), signature_key),
         {ok, Signed} ?= fuin_framing:check_public(Suite, <<>>, PublicKey, Message, Context),
-        {ok, Rules} ?= rules(Extensions, maps:get(now, Opts, undefined)),
-        ok ?= fuin_key_package:check(Suite, KeyPackage, Rules),
+        ok ?= sendable(Group, {add, KeyPackage}, maps:get(now, Opts, undefined), []),
         {ok, Signed, Group}
     else
         {error, Reason} -> {error, Reason}
@@ -1000,6 +1005,8 @@ taken(Group, #{content := #{sender := {member, Sender}, content := Content}} = S
             advanced(Group, Sender, Signed, Commit, Opts)
     end.
 
+-spec waiting(t(), proposer(), fuin_wire:proposal(), fuin_wire:authenticated_content()) ->
+    {ok, event(), t()} | {error, reason()}.
 waiting(Group, Sender, Proposal, Signed) ->
     case kept(Group, Sender, Proposal, Signed) of
         {ok, Ref, Group1} -> {ok, {proposal, Sender, Ref}, Group1};
@@ -1183,7 +1190,6 @@ changed(Group, Committer, List, Now) ->
         limits := #{leaves := MaxLeaves}
     } = Group,
     Updates = [{Sender, Leaf} || {Sender, {update, Leaf}} <- List, is_integer(Sender)],
-    Strays = [Sender || {Sender, {update, _}} <- List, not is_integer(Sender)],
     Removes = [Leaf || {_, {remove, Leaf}} <- List],
     Adds = [KeyPackage || {_, {add, KeyPackage}} <- List],
     Ids = [Id || {_, {psk, Id}} <- List],
@@ -1196,8 +1202,7 @@ changed(Group, Committer, List, Now) ->
         ok ?=
             check(
                 not lists:member(Committer, Targets) andalso not repeated(Targets) andalso
-                    not repeated(Ids) andalso length(Replaced) =< 1 andalso Inits =:= [] andalso
-                    Strays =:= [],
+                    not repeated(Ids) andalso length(Replaced) =< 1 andalso Inits =:= [],
                 proposals
             ),
         Extensions =
@@ -1254,9 +1259,21 @@ rules(Extensions, Now) ->
     {ok, [fuin_wire:external_sender()]} | {error, extensions}.
 outsiders(Extensions) ->
     case [fuin_decode:external_senders(Data) || {5, Data} <- Extensions] of
-        [] -> {ok, []};
-        [{ok, Senders}] -> {ok, Senders};
-        _ -> {error, extensions}
+        [] ->
+            {ok, []};
+        [{ok, Senders}] ->
+            %% A credential that no leaf may hold is not listed either.
+            Held = [
+                none
+             || #{credential := Credential} <- Senders,
+                fuin_leaf_node:kind(Credential) =:= none
+            ],
+            case Held of
+                [] -> {ok, Senders};
+                _ -> {error, extensions}
+            end;
+        _ ->
+            {error, extensions}
     end.
 
 -spec placed(non_neg_integer(), [T]) -> T | undefined.
@@ -1504,9 +1521,11 @@ sendable(Group, Proposal, Now, Removed) ->
             ),
         case Proposal of
             {add, #{leaf_node := Leaf} = KeyPackage} ->
-                {ok, Rules} = rules(Extensions, Now),
-                case fuin_key_package:check(Suite, KeyPackage, Rules) of
-                    ok -> fuin_leaf_node:typed([Leaf | staying(Tree, Removed)]);
+                maybe
+                    {ok, Rules} ?= rules(Extensions, Now),
+                    ok ?= fuin_key_package:check(Suite, KeyPackage, Rules),
+                    fuin_leaf_node:typed([Leaf | staying(Tree, Removed)])
+                else
                     {error, Reason} -> {error, Reason}
                 end;
             {remove, Leaf} ->
@@ -1605,6 +1624,10 @@ wrapped(Group, #{wire_format := private_message} = Signed, Opts) ->
 -doc """
 Commits the proposals that wait and the ones given in `proposals`, section
 12.4.1.
+
+What waits from outside the group, from a sender the group lists or from
+someone who asked to be added, is committed like a member's unless `leave`
+names it.
 
 A proposal that waits and cannot be committed is left out, and its reference
 comes back in `dropped`: one that is not valid, one for a leaf or a key that
@@ -2074,8 +2097,8 @@ members(Group) ->
 
 -doc """
 The proposals that wait for a commit, the oldest first, each with the
-reference `handle/3` or `propose/3` gave and the leaf of who sent it. They
-are kept as they came: a commit made here leaves out those that do not hold,
+reference `handle/3` or `propose/3` gave and who sent it: a member by its
+leaf, `{external, Index}` or `new_member`, see `t:proposer/0`. They are kept as they came: a commit made here leaves out those that do not hold,
 and those the caller names in `leave`.
 """.
 -spec proposals(t()) -> [{Ref :: binary(), Sender :: proposer(), fuin_wire:proposal()}].

@@ -32,13 +32,13 @@ external_test_() ->
                 ),
 
                 Psk = fuin_outside:propose(Suite, Signer, GroupId, 3, 0, {psk, ~"id"}),
-                Groups3 = carried(Groups2, Psk, {external, 0}, Known),
+                Groups3 = [_, _, _] = carried(Groups2, Psk, {external, 0}, Known),
 
                 Resumed = fuin_outside:propose(Suite, Signer, GroupId, 4, 0, {resumption, 3}),
-                Groups4 = carried(Groups3, Resumed, {external, 0}, Known),
+                Groups4 = [_, _, _] = carried(Groups3, Resumed, {external, 0}, Known),
 
                 Bare = fuin_outside:propose(Suite, Signer, GroupId, 5, 0, {extensions, []}),
-                [A5 | _] = carried(Groups4, Bare, {external, 0}, Known),
+                [A5, _, _] = carried(Groups4, Bare, {external, 0}, Known),
                 ?assertEqual([], fuin_group:external_senders(A5)),
                 ?assertEqual(6, fuin_group:epoch(A5)),
                 Late = fuin_outside:propose(Suite, Signer, GroupId, 6, 0, {remove, 1}),
@@ -53,7 +53,7 @@ ask_test_() ->
         {timeout, 120,
             {integer_to_list(Id), fun() ->
                 {ok, Suite} = fuin_suite:find(Id),
-                [A, B] = Groups = grown(Suite, [~"a", ~"b"], #{}),
+                [A, B] = grown(Suite, [~"a", ~"b"], #{}),
                 {KeyPackage, Private} = member(Suite, ~"c"),
                 Ask = wire(fuin_outside:ask(KeyPackage, Private, fuin_group:id(A), 1)),
                 ?assertEqual({error, unsupported}, fuin_group:handle(A, Ask, #{})),
@@ -74,8 +74,7 @@ ask_test_() ->
                 ?assertEqual(
                     [fuin_group:authenticator(A2), fuin_group:authenticator(A2)],
                     [fuin_group:authenticator(B2), fuin_group:authenticator(C2)]
-                ),
-                ?assertEqual(2, length(Groups))
+                )
             end}}
      || Id <- ?SUITES
     ].
@@ -199,7 +198,7 @@ kinds_test_() ->
     ].
 
 %% A ReInit from outside waits like any other and is not committed: a commit
-%% made here leaves it out, and one that names it is refused.
+%% made here leaves it out.
 reinit_test() ->
     {ok, Suite} = fuin_suite:find(1),
     {Signer, [A, B]} = served(Suite, [~"a", ~"b"]),
@@ -219,14 +218,15 @@ extension_test_() ->
     {ok, Suite} = fuin_suite:find(1),
     {KeyPackage, Private} = member(Suite, ~"a"),
     {Public, _} = fuin_suite:key_pair(Suite),
-    Senders = [
-        #{signature_key => Public, credential => {basic, ~"ds"}},
-        #{signature_key => ~"key", credential => {x509, [~"first", ~"second"]}}
-    ],
+    First = #{signature_key => Public, credential => {basic, ~"ds"}},
+    Senders = [First, #{signature_key => ~"key", credential => {x509, [~"first", ~"second"]}}],
     Data = fuin_encode:external_senders(Senders),
     [Plain | _] = grown(Suite, [~"a", ~"b"], #{}),
     [
         ?_assertEqual({ok, Senders}, fuin_decode:external_senders(Data)),
+        ?_assertEqual({ok, First}, fuin_decode:external_sender(fuin_encode:external_sender(First))),
+        ?_assertEqual({error, malformed}, fuin_decode:external_senders(<<1, 0>>)),
+        ?_assertEqual({error, malformed}, fuin_decode:external_sender(<<>>)),
         ?_assertEqual({ok, []}, fuin_decode:external_senders(fuin_encode:external_senders([]))),
         ?_assertEqual({error, malformed}, fuin_decode:external_senders(<<Data/binary, 0>>)),
         ?_assertEqual({error, malformed}, fuin_decode:external_senders(<<>>)),
@@ -293,9 +293,70 @@ badarg_test_() ->
     ] ++
         [
             ?_assertError(
-                badarg, apply(fuin_group, handle, [not_a_group, ~"message", #{new_member => yes}])
+                badarg,
+                apply(fuin_group, handle, [
+                    hd(grown(Suite, [~"a", ~"b"], #{})),
+                    wire(fuin_outside:ask(KeyPackage, Private, ~"group", 1)),
+                    #{new_member => yes}
+                ])
             )
         ].
+
+%% A key package that a commit could not take does not wait.
+unfit_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    [A | _] = grown(Suite, [~"a", ~"b"], #{}),
+    {Certified, CertifiedPrivate} = fuin_key_package:new(
+        Suite,
+        fuin_suite:key_pair(Suite),
+        {x509, [~"certificate"]},
+        {0, 1 bsl 40},
+        #{credentials => [x509]}
+    ),
+    Ask = wire(fuin_outside:ask(Certified, CertifiedPrivate, fuin_group:id(A), 1)),
+    ?assertEqual({error, credential}, fuin_group:handle(A, Ask, #{new_member => true})),
+    {Old, OldPrivate} = fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"c", {0, 1}),
+    Late = wire(fuin_outside:ask(Old, OldPrivate, fuin_group:id(A), 1)),
+    ?assertEqual({error, lifetime}, fuin_group:handle(A, Late, #{new_member => true, now => 2})),
+    ?assertMatch({ok, _, _}, fuin_group:handle(A, Late, #{new_member => true})).
+
+%% What comes from outside waits with the rest, up to the limit of the
+%% group, and the same message again is the same proposal.
+limit_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {Public, Signer} = fuin_suite:key_pair(Suite),
+    Senders = [#{signature_key => Public, credential => {basic, ~"ds"}}],
+    {KeyPackage, Private} = member(Suite, ~"a"),
+    {ok, A} = fuin_group:create(Suite, ~"group", KeyPackage, Private, #{
+        extensions => [{5, fuin_encode:external_senders(Senders)}], max_proposals => 2
+    }),
+    [First, Second, Third] = [
+        wire(fuin_outside:propose(Suite, Signer, ~"group", 0, 0, {psk, Id}))
+     || Id <- [~"one", ~"two", ~"three"]
+    ],
+    {ok, {proposal, {external, 0}, Ref}, A1} = fuin_group:handle(A, First, #{}),
+    {ok, {proposal, {external, 0}, Ref}, A1} = fuin_group:handle(A1, First, #{}),
+    {ok, _, A2} = fuin_group:handle(A1, Second, #{}),
+    ?assertEqual({error, too_many}, fuin_group:handle(A2, Third, #{})).
+
+%% A credential that no leaf may hold is not one for an external sender.
+credential_test_() ->
+    {ok, Suite} = fuin_suite:find(1),
+    {KeyPackage, Private} = member(Suite, ~"a"),
+    [
+        ?_assertEqual(
+            {error, extensions},
+            fuin_group:create(Suite, ~"group", KeyPackage, Private, #{
+                extensions => [
+                    {5,
+                        fuin_encode:external_senders([
+                            #{signature_key => ~"key", credential => {x509, Chain}}
+                        ])}
+                ]
+            })
+        )
+     || Chain <- [[], [<<>>], [~"certificate" || _ <- lists:seq(1, 17)]]
+    ].
 
 %% Groups made here.
 
@@ -349,11 +410,10 @@ welcomed(Groups, Message, Sender, Opts) ->
     {ok, #{commit := Commit, welcome := Welcome, dropped := []}, Staged} =
         fuin_group:commit(Committer, Opts),
     {ok, Mine} = fuin_group:merge(Staged),
-    Followed = [
-        Next
-     || Group <- Others,
-        {ok, {commit, _}, Next} <- [fuin_group:handle(Group, wire(Commit), Opts)]
-    ],
+    %% Those the commit removed are gone, and no one else may be.
+    Results = [fuin_group:handle(Group, wire(Commit), Opts) || Group <- Others],
+    ?assertEqual([], [Reason || {error, Reason} <- Results]),
+    Followed = [Next || {ok, {commit, _}, Next} <- Results],
     [
         ?assertEqual(fuin_group:authenticator(Mine), fuin_group:authenticator(Each))
      || Each <- Followed
@@ -364,15 +424,24 @@ wire(Message) ->
     {ok, Decoded} = fuin_decode:message(fuin_encode:message(Message)),
     Decoded.
 
-%% Content signed by the external sender of a group, whatever it is.
+%% Content signed by the external sender of a group, whatever it is. The
+%% signature of a sender outside covers no group context.
 forged(Suite, Signer, Group, Content) ->
-    #{context := #{group_id := GroupId, epoch := Epoch} = Context} = inside(Group),
     Framed = #{
-        group_id => GroupId,
-        epoch => Epoch,
+        group_id => fuin_group:id(Group),
+        epoch => fuin_group:epoch(Group),
         sender => {external, 0},
         authenticated_data => <<>>,
         content => Content
+    },
+    Context = #{
+        version => 1,
+        cipher_suite => maps:get(id, Suite),
+        group_id => fuin_group:id(Group),
+        epoch => fuin_group:epoch(Group),
+        tree_hash => <<>>,
+        confirmed_transcript_hash => <<>>,
+        extensions => []
     },
     Signature = fuin_crypto:sign_with_label(
         Suite, Signer, ~"FramedContentTBS", fuin_encode:content_tbs(public_message, Framed, Context)
@@ -389,9 +458,3 @@ forged(Suite, Signer, Group, Content) ->
             membership_tag => undefined
         }}
     ).
-
-%% The group term is opaque: its context is reached through a function the
-%% type checker does not follow.
--spec inside(fuin_group:t()) -> dynamic().
-inside(Group) ->
-    binary_to_term(term_to_binary(Group)).

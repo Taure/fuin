@@ -73,6 +73,7 @@ ask(KeyPackage, Private, GroupId, Epoch) ->
         error:_ -> error(badarg)
     end.
 
+-spec made(fuin_suite:t(), binary(), proposal()) -> fuin_wire:proposal().
 made(_, _, {add, KeyPackage}) ->
     {add, KeyPackage};
 made(_, _, {remove, Leaf}) ->
@@ -88,6 +89,14 @@ made(_, _, {extensions, Extensions}) ->
 %% The signature of someone outside covers the content and no group context,
 %% section 6.1. The context here says the group and the epoch and is not
 %% signed or sent.
+-spec sent(
+    fuin_suite:t(),
+    binary(),
+    binary(),
+    fuin_wire:u64(),
+    fuin_wire:sender(),
+    fuin_wire:proposal()
+) -> fuin_wire:message().
 sent(#{id := Id} = Suite, SignatureKey, GroupId, Epoch, Sender, Proposal) ->
     true = is_binary(GroupId),
     {ok, Proposal} = fuin_decode:proposal(fuin_encode:proposal(Proposal)),
