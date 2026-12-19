@@ -253,9 +253,10 @@ Ask = fuin_outside:ask(ErinKp, ErinPriv, fuin_group:id(Alice7), fuin_group:epoch
 ```
 
 Anyone who knows the id and the epoch can send one, so it is taken only with
-`new_member`. Every member of a group takes these by the same rule: a commit
-names the Add by its reference, and a member that refused it cannot follow
-that commit. Who may come in is decided before committing, not here. What waits is an Add like any other: the application looks at
+`new_member`. A commit made here carries the Add itself, so a member that
+refused the request follows it all the same. Who may come in is decided
+before committing, not here, and by key package: `leave` names one
+reference, and the same key package asked for again is another. What waits is an Add like any other: the application looks at
 the credential in it before a commit made here takes it, see
 [The caller's part](the-callers-part.md). The Welcome of that commit is for
 the key package the asker kept.
