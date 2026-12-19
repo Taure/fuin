@@ -170,6 +170,41 @@ outside_test() ->
         fuin_group:handle(Alice1, Commit2, #{external => {replace, 1}}),
     ?assertEqual(fuin_group:authenticator(Bob2), fuin_group:authenticator(Alice2)).
 
+proposed_test() ->
+    {Suite, Alice0, Bob0, _} = three(),
+    Forever = {0, 16#FFFFFFFFFFFFFFFF},
+
+    {ServicePublic, ServicePrivate} = fuin_suite:key_pair(Suite),
+    Senders = [#{signature_key => ServicePublic, credential => {basic, ~"service"}}],
+    Listed = [{5, fuin_encode:external_senders(Senders)}],
+    {ok, #{commit := Commit3}, Waiting5} =
+        fuin_group:commit(Alice0, #{proposals => [{extensions, Listed}]}),
+    {ok, Alice7} = fuin_group:merge(Waiting5),
+    {ok, {commit, 0}, Bob7} = fuin_group:handle(Bob0, Commit3, #{}),
+    Senders = fuin_group:external_senders(Bob7),
+
+    Remove = fuin_outside:propose(
+        Suite, ServicePrivate, fuin_group:id(Alice7), fuin_group:epoch(Alice7), 0, {remove, 2}
+    ),
+    {ok, {proposal, {external, 0}, Ref2}, Alice8} = fuin_group:handle(Alice7, Remove, #{}),
+    [{Ref2, {external, 0}, {remove, 2}}] = fuin_group:proposals(Alice8),
+    {ok, #{commit := Commit4, dropped := []}, _} = fuin_group:commit(Alice8, #{}),
+    {ok, {proposal, {external, 0}, Ref2}, Bob8} = fuin_group:handle(Bob7, Remove, #{}),
+    {ok, {commit, 0}, Bob9} = fuin_group:handle(Bob8, Commit4, #{}),
+    ?assertEqual([0, 1], [Leaf || {Leaf, _} <- fuin_group:members(Bob9)]),
+
+    ErinPair = fuin_suite:key_pair(Suite),
+    {ErinKp, ErinPriv} = fuin_key_package:new(Suite, ErinPair, ~"erin", Forever),
+    Ask = fuin_outside:ask(ErinKp, ErinPriv, fuin_group:id(Alice7), fuin_group:epoch(Alice7)),
+    {error, unsupported} = fuin_group:handle(Alice7, Ask, #{}),
+    {ok, {proposal, new_member, Ref3}, Alice9} =
+        fuin_group:handle(Alice7, Ask, #{new_member => true}),
+    [{Ref3, new_member, {add, ErinKp}}] = fuin_group:proposals(Alice9),
+    {ok, #{welcome := {welcome, Welcome}}, Waiting6} = fuin_group:commit(Alice9, #{}),
+    {ok, Alice10} = fuin_group:merge(Waiting6),
+    {ok, Erin} = fuin_group:join(Welcome, ErinKp, ErinPriv, #{}),
+    ?assertEqual(fuin_group:authenticator(Alice10), fuin_group:authenticator(Erin)).
+
 three() ->
     {ok, Suite} = fuin_suite:find(1),
     Forever = {0, 16#FFFFFFFFFFFFFFFF},

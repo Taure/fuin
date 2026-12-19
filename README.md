@@ -59,6 +59,12 @@ whether it may replace a leaf and which. Who may come in that way is for the
 caller to decide, from what `fuin_group:entering/1` shows:
 [ADR 0006](docs/adr/0006-external-commits.md).
 
+A group can take proposals from senders who are not in it: those it lists
+in its `external_senders` extension, and, when the caller says so, someone
+who asks to be added. `fuin_outside` makes such proposals and
+`fuin_group:handle/3` takes them. A member still commits them:
+[ADR 0008](docs/adr/0008-proposals-from-outside.md).
+
 A member is named by a basic credential, as above, or by a chain of
 certificates: `fuin_key_package:new/5` takes `{x509, Chain}`, each
 certificate as DER and the member's own first. fuin opens no certificate. A

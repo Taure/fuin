@@ -27,6 +27,15 @@ caller's.
 A leaf can get a new credential and a new key with any commit. What was
 judged is the credential and the key, not the leaf index.
 
+A group can list senders who are not members and may propose to it, in its
+`external_senders` extension. Each has a signature key and a credential,
+and fuin judges neither. `fuin_group:external_senders/1` gives the list. The
+application looks at it after joining, after a commit that changes the
+extensions, and before it commits a proposal that does. Whoever is on it can
+propose to remove any member, and a commit that takes whatever waits does
+what they propose: see
+[Changing a group](changing-a-group.md#proposals-from-outside).
+
 ## The delivery service
 
 MLS needs something that carries messages and puts the commits of an epoch

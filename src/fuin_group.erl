@@ -16,11 +16,14 @@ What it does:
 - coming into a group by a commit of one's own, from a GroupInfo that a
   member gives out, and taking such a commit when the caller says so;
 - external PSKs, and resumption PSKs of this group's own recent epochs;
+- proposals from outside the group: from a sender the group lists in its
+  `external_senders` extension, and, when the caller says so, an Add from
+  someone who asks to be added. `fuin_outside` makes them;
 - handshake messages as PublicMessage or PrivateMessage, application messages
   as PrivateMessage.
 
-What it refuses: proposals from outside the group, ReInit, branching, and a
-group context extension that is not one RFC 9420 defines.
+What it refuses: ReInit, branching, and a group context extension that is
+not one RFC 9420 defines.
 
 What is left to the caller:
 

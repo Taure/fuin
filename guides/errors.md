@@ -90,9 +90,10 @@ the way.
   missing.
 - `confirmation_tag`: the commit, the Welcome and this member do not come to
   the same epoch.
-- `sender`: the sender is not a member, or may not send that content: a
-  proposal from outside the group, for one. A PrivateMessage that names a
-  blank leaf or one outside the tree gives it too.
+- `sender`: the sender is not a member, or may not send that content: an
+  Update from outside the group, for one, or a proposal from an external
+  sender the group does not list. A PrivateMessage that names a blank leaf
+  or one outside the tree gives it too.
 - `application`: application data in a PublicMessage.
 - `invalid_key`: an encryption key or an init key is not one that can be
   encrypted to, or the init key of a key package is its leaf key.
