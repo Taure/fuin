@@ -185,6 +185,39 @@ private_message_test_() ->
          || Byte <- [0, 4, 255]
         ].
 
+%% The list of the external_senders extension, section 12.1.8.1.
+external_senders_test_() ->
+    Basic = #{signature_key => ~"key", credential => {basic, ~"ds"}},
+    Certified = #{signature_key => <<>>, credential => {x509, [~"c"]}},
+    One = <<3, "key", 1:16, 2, "ds">>,
+    Both = <<15, One/binary, 0, 2:16, 2, 1, "c">>,
+    [
+        ?_assertEqual({ok, Basic}, fuin_decode:external_sender(One)),
+        ?_assertEqual({ok, Certified}, fuin_decode:external_sender(<<0, 2:16, 2, 1, "c">>)),
+        ?_assertEqual({ok, []}, fuin_decode:external_senders(<<0>>)),
+        ?_assertEqual({ok, [Basic, Certified]}, fuin_decode:external_senders(Both))
+    ] ++
+        [
+            ?_assertEqual({error, malformed}, fuin_decode:external_sender(Bin))
+         || Bin <- [
+                <<>>,
+                <<One/binary, 0>>,
+                binary:part(One, 0, byte_size(One) - 1),
+                <<3, "key">>,
+                <<3, "key", 9:16, 2, "ds">>
+            ]
+        ] ++
+        [
+            ?_assertEqual({error, malformed}, fuin_decode:external_senders(Bin))
+         || Bin <- [
+                <<>>,
+                <<1, 0>>,
+                <<Both/binary, 0>>,
+                binary:part(Both, 0, byte_size(Both) - 1),
+                <<9, 3, "key", 9:16, 2, "ds">>
+            ]
+        ].
+
 proposal_test_() ->
     [
         ?_assertEqual(Result, fuin_decode:proposal(Bin))

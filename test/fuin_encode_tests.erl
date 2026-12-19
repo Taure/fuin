@@ -208,6 +208,20 @@ key_package_test() ->
     ?assertEqual(<<1:16, 5:16, Encoded/binary>>, fuin_encode:message({key_package, KeyPackage})),
     ?assertEqual(<<1:16, Encoded/binary>>, fuin_encode:proposal({add, KeyPackage})).
 
+%% The list of the external_senders extension, section 12.1.8.1.
+external_senders_test_() ->
+    Basic = #{signature_key => ~"key", credential => {basic, ~"ds"}},
+    Certified = #{signature_key => <<>>, credential => {x509, [~"c"]}},
+    [
+        ?_assertEqual(<<3, "key", 1:16, 2, "ds">>, fuin_encode:external_sender(Basic)),
+        ?_assertEqual(<<0, 2:16, 2, 1, "c">>, fuin_encode:external_sender(Certified)),
+        ?_assertEqual(<<0>>, fuin_encode:external_senders([])),
+        ?_assertEqual(
+            <<15, 3, "key", 1:16, 2, "ds", 0, 2:16, 2, 1, "c">>,
+            fuin_encode:external_senders([Basic, Certified])
+        )
+    ].
+
 proposal_test_() ->
     Leaf = fuin_encode:leaf_node(leaf()),
     [
