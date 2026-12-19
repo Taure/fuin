@@ -8,9 +8,10 @@ Pre-alpha. It passes the working group's test vectors for all seven cipher
 suites. It exchanges messages with ts-mls on all seven, in groups with basic
 credentials and in groups with X.509 ones, with ts-mls's ECDSA keys rewritten
 for three of the suites. Through the working group's interop harness it
-passes 20 of 22 scenarios with mls-rs on all seven suites and with OpenMLS on
-the three its client has, and refuses a part of the other two. It has not
-been audited. Do not protect real traffic with it.
+passes 27 of 30 scenarios with mls-rs on all seven suites and with OpenMLS on
+the three its client has, refuses a part of two, and does not run one, which
+ends in a ReInit. It has not been audited. Do not protect real traffic with
+it.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
