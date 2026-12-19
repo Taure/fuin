@@ -6,8 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       rounds:
-        description: Inputs for each way in, on each suite
-        default: '2000'
+        description: How many times each input is damaged, on each suite
+        type: number
+        default: 2000
 
 concurrency:
   group: ${{ github.workflow }}
@@ -38,3 +39,12 @@ jobs:
           FUIN_FUZZ_ROUNDS: ${{ inputs.rounds || '2000' }}
           FUIN_FUZZ_SEED: ${{ github.run_number }}
           FUIN_FUZZ_TALLY: '1'
+      # What a run failed on, with the keys of its test groups: the seed does
+      # not bring a run back.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-${{ github.run_number }}
+          path: _build/fuzz/
+          if-no-files-found: ignore
+          retention-days: 14

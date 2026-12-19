@@ -4,27 +4,39 @@ Input made at random, held against one rule: what comes from outside gives
 `{ok, _}` or `{error, Reason}` with a reason of `t:fuin_group:reason/0`, and
 nothing raises.
 
-Four ways in:
+Five ways in:
 
 - `bytes`: bytes of every struct, damaged, to the decoders;
 - `outside`: messages of a group, damaged, to a member, a joiner and someone
   who comes in from outside;
 - `inside`: proposals and commits that a member damaged and then signed;
+- `entering`: the commit of someone who comes in from outside, damaged and
+  then signed again by the one who made it;
 - `trees`: a GroupInfo and a Welcome from a member who changed the tree and
   made everything else fit it.
 
-`FUIN_FUZZ_ROUNDS` is how many inputs each way gets on each suite, and
-`FUIN_FUZZ_SEED` picks the choices. The keys are new on every run, so a run
-that fails writes what it failed on to `_build/fuzz/`.
+`FUIN_FUZZ_ROUNDS` is how many times each input of a way is damaged, on each
+suite. `FUIN_FUZZ_SEED` picks the damage. It does not make a run come back:
+the keys are new every time, and so are the signatures of three suites and
+with them the lengths. So a run that fails writes what it failed on to
+`_build/fuzz/`, the keys of the test groups with it.
+
+A call that takes longer than ten seconds has failed.
 """.
 
 -include_lib("eunit/include/eunit.hrl").
 
 %% Reached through `apply/3`, which keeps what they raise.
--export([decode/2, encode/2, welcome/4]).
+-export([decode/2, encode/2, welcome/5, outsider/5, run/4]).
 
 -define(SUITES, [1, 2, 3, 4, 5, 6, 7]).
--define(TIMEOUT, 86400).
+%% The longest one call may take, in milliseconds.
+-define(SLOW, 10000).
+
+%% A way that hangs ends: a round takes well under a second.
+limit() -> 120 + rounds() * 4.
+
+name(Id) -> "suite " ++ integer_to_list(Id).
 
 rounds() -> number("FUIN_FUZZ_ROUNDS", 40).
 
@@ -39,7 +51,7 @@ number(Name, Default) ->
 %% Damaged bytes to a decoder: what it takes has one encoding, the rest is
 %% malformed.
 bytes_test_() ->
-    {timeout, ?TIMEOUT, fun() ->
+    {timeout, limit(), fun() ->
         _ = rand:seed(exsss, {seed(), 0, 1}),
         Seeds = fuin_wire_cases:some(2) ++ parts(),
         Pool = [Bytes || {_, _, Bytes} <- Seeds],
@@ -77,6 +89,15 @@ parts() ->
             ~"private_content",
             {private_content, proposal},
             fuin_encode:private_content({proposal, {remove, 1}}, Auth, 0)
+        },
+        {
+            ~"private_content",
+            {private_content, commit},
+            fuin_encode:private_content(
+                {commit, #{proposals => [], path => undefined}},
+                Auth#{confirmation_tag := ~"tag"},
+                0
+            )
         }
     ].
 
@@ -87,8 +108,18 @@ decoded(Kind, Bytes) ->
                 Bytes -> [];
                 Other -> [{rewritten, Kind, binary:encode_hex(Bytes), Other}]
             end;
-        {ok, _, _} ->
-            [];
+        {ok, Body, Auth} ->
+            %% What is left over is the padding.
+            Bare = byte_size(fuin_encode:private_content(Body, Auth, 0)),
+            Padding =
+                case byte_size(Bytes) - Bare of
+                    Left when Left > 0 -> Left;
+                    _ -> 0
+                end,
+            case fuin_encode:private_content(Body, Auth, Padding) of
+                Bytes -> [];
+                Other -> [{rewritten, Kind, binary:encode_hex(Bytes), Other}]
+            end;
         {error, malformed} ->
             [];
         Other ->
@@ -117,24 +148,29 @@ encode(Kind, Term) -> fuin_wire_cases:encode(Kind, Term).
 %% changed is taken, but a Welcome, which holds what is for others too.
 outside_test_() ->
     [
-        {timeout, ?TIMEOUT,
-            {integer_to_list(Id), fun() ->
+        {timeout, limit(),
+            {name(Id), fun() ->
                 _ = rand:seed(exsss, {seed(), Id, 2}),
                 {ok, Suite} = fuin_suite:find(Id),
                 Reasons = reasons(),
                 [A, B, _] = grown(Suite, [~"a", ~"b", ~"c"]),
-                {NewKeyPackage, NewPrivate} = New = member(Suite, ~"d"),
+                {NewKeyPackage, _} = New = member(Suite, ~"d"),
                 Outsider = member(Suite, ~"e"),
                 {ok, Public, A1} = fuin_group:propose(A, {remove, 2}, #{wire => public_message}),
                 {ok, Private, A2} = fuin_group:propose(A1, update, #{}),
                 {ok, Sealed, A3} = fuin_group:seal(A2, ~"hello", #{}),
+                {ok, _, _} = fuin_group:seal(A3, ~"more", #{}),
                 {ok, #{commit := Commit, welcome := {welcome, _} = Welcome}, _} = fuin_group:commit(
-                    A3, #{
+                    A, #{
                         proposals => [{add, NewKeyPackage}], wire => public_message
                     }
                 ),
-                {ok, #{commit := Hidden}, _} = fuin_group:commit(A3, #{}),
+                {ok, #{commit := Hidden}, _} = fuin_group:commit(A, #{}),
                 Info = fuin_group:group_info(B, #{}),
+                {group_info, Signed} = wire(Info),
+                {ok, Entering, _} = fuin_group:enter(
+                    Signed, element(1, Outsider), element(2, Outsider), #{}
+                ),
                 Seeds = [
                     fuin_encode:message(Message)
                  || Message <- [
@@ -143,11 +179,24 @@ outside_test_() ->
                         Sealed,
                         Commit,
                         Hidden,
+                        Entering,
                         Welcome,
                         Info,
                         {key_package, NewKeyPackage}
                     ]
                 ],
+                %% Each of them is taken as it is, so what refuses one that
+                %% was damaged is the damage.
+                ?assertEqual(
+                    [],
+                    [
+                        {Function, element(1, Result)}
+                     || Seed <- Seeds,
+                        {_, Module, Function, Args} <- calls(B, New, Outsider, Seed),
+                        Result <- [called(Module, Function, Args)],
+                        element(1, Result) =/= ok
+                    ]
+                ),
                 Failed = [
                     Found
                  || Seed <- Seeds,
@@ -157,33 +206,18 @@ outside_test_() ->
                     )
                 ],
                 told(outside, Id),
-                ?assertEqual([], Failed),
-                {ok, {welcome, Whole}} = fuin_decode:message(fuin_encode:message(Welcome)),
-                ?assertMatch({ok, _}, fuin_group:join(Whole, NewKeyPackage, NewPrivate, #{}))
+                ?assertEqual([], Failed)
             end}}
      || Id <- ?SUITES
     ].
 
 %% The end of one message put after nothing of another is that message,
 %% whole: what is one of the messages again is not damaged.
-arrived(Where, Reasons, Member, {KeyPackage, Private}, {Other, OthersPrivate}, Seeds, Bytes) ->
+arrived(Where, Reasons, Member, New, Outsider, Seeds, Bytes) ->
     Calls =
-        case lists:member(Bytes, Seeds) orelse fuin_decode:message(Bytes) of
-            true ->
-                [];
-            {error, malformed} ->
-                [];
-            {ok, {welcome, Welcome}} ->
-                [{free, fuin_group, join, [Welcome, KeyPackage, Private, #{}]}];
-            {ok, {group_info, Info}} ->
-                [{strict, fuin_group, enter, [Info, Other, OthersPrivate, #{}]}];
-            {ok, {key_package, Changed}} ->
-                [{strict, fuin_group, commit, [Member, #{proposals => [{add, Changed}]}]}];
-            {ok, Message} ->
-                [
-                    {strict, fuin_group, handle, [Member, Message, Opts]}
-                 || Opts <- [#{}, #{external => join}]
-                ]
+        case lists:member(Bytes, Seeds) of
+            true -> [];
+            false -> calls(Member, New, Outsider, Bytes)
         end,
     [
         Found
@@ -191,14 +225,39 @@ arrived(Where, Reasons, Member, {KeyPackage, Private}, {Other, OthersPrivate}, S
         Found <- held(Where, Rule, Reasons, Module, Function, Args)
     ].
 
+%% Who a message goes to, and the rule for it once it was damaged. A Welcome
+%% holds what is for others too, so one that is taken must give a group that
+%% works. Nothing else is taken.
+calls(Member, {KeyPackage, Private}, {Other, OthersPrivate}, Bytes) ->
+    case fuin_decode:message(Bytes) of
+        {error, malformed} ->
+            [];
+        {ok, {welcome, Welcome}} ->
+            [{works, fuin_group, join, [Welcome, KeyPackage, Private, #{}]}];
+        {ok, {group_info, Info}} ->
+            [{strict, fuin_group, enter, [Info, Other, OthersPrivate, #{}]}];
+        {ok, {key_package, Changed}} ->
+            [{strict, fuin_group, commit, [Member, #{proposals => [{add, Changed}]}]}];
+        {ok, {public_message, #{content := #{sender := new_member_commit}}} = Message} ->
+            [{strict, fuin_group, handle, [Member, Message, #{external => join}]}];
+        {ok, Message} ->
+            [
+                {strict, fuin_group, handle, [Member, Message, Opts]}
+             || Opts <- [#{}, #{external => join}]
+            ]
+    end.
+
 %% What a member can send that this library would not make: the bytes of a
 %% proposal or a commit, damaged, then signed and tagged as its own. A
-%% proposal that is taken does not split the group: the next commit either
-%% holds it or leaves it out, and a third member follows.
+%% proposal that is taken does not split the group or stop it: the next
+%% commit either holds it or leaves it out, and a third member follows. A
+%% commit goes with a confirmation tag that is not its own, since the one who
+%% damaged it cannot make the right one: it is never taken, and all that
+%% comes before the tag is checked on the way.
 inside_test_() ->
     [
-        {timeout, ?TIMEOUT,
-            {integer_to_list(Id), fun() ->
+        {timeout, limit(),
+            {name(Id), fun() ->
                 _ = rand:seed(exsss, {seed(), Id, 3}),
                 {ok, Suite} = fuin_suite:find(Id),
                 Reasons = reasons(),
@@ -266,15 +325,16 @@ sent(Where, Reasons, A, B, C, Kind, Bytes) ->
             [];
         {ok, Content} ->
             Message = forged(B, {Kind, Content}),
-            case called(fuin_group, handle, [A, Message, Known]) of
-                {ok, {proposal, _, _}, A1} ->
-                    followed(Where, Reasons, A1, C, Message, Known);
-                _ ->
-                    held(Where, free, Reasons, fuin_group, handle, [A, Message, Known])
+            Args = [A, Message, Known],
+            case called(fuin_group, handle, Args) of
+                {ok, {proposal, _, _}, A1} when Kind =:= proposal ->
+                    followed(Where, A1, C, Message, Known);
+                Result ->
+                    judged(Where, strict, Reasons, handle, Args, Result)
             end
     end.
 
-followed(Where, Reasons, A, C, Message, Known) ->
+followed(Where, A, C, Message, Known) ->
     case called(fuin_group, handle, [C, Message, Known]) of
         {ok, {proposal, _, _}, C1} ->
             case called(fuin_group, commit, [A, Known]) of
@@ -284,20 +344,119 @@ followed(Where, Reasons, A, C, Message, Known) ->
                         {ok, {removed, _}, _} -> [];
                         Other -> kept(Where, {split, Other}, [A, C1, Message])
                     end;
-                _ ->
-                    held(Where, free, Reasons, fuin_group, commit, [A, Known])
+                Other ->
+                    kept(Where, {stuck, Other}, [A, Message])
             end;
         Other ->
             kept(Where, {uneven, Other}, [A, C, Message])
     end.
+
+%% Someone who comes in by a commit of their own signs it with a key they
+%% chose, so the signature holds nothing back. Their commit, damaged, with
+%% the leaf of its path and the whole signed again by the one who made it,
+%% and the confirmation tag it had. Only the commit as it was is taken.
+entering_test_() ->
+    [
+        {timeout, limit(),
+            {name(Id), fun() ->
+                _ = rand:seed(exsss, {seed(), Id, 5}),
+                {ok, Suite} = fuin_suite:find(Id),
+                Reasons = reasons(),
+                [A, B, _] = grown(Suite, [~"a", ~"b", ~"c"]),
+                {KeyPackage, #{signature := SignatureKey} = Private} = member(Suite, ~"d"),
+                {group_info, Info} = wire(fuin_group:group_info(A, #{})),
+                {ok, Whole, Entered} = fuin_group:enter(Info, KeyPackage, Private, #{}),
+                ?assertMatch(
+                    {ok, {entered, _, undefined}, _},
+                    fuin_group:handle(B, wire(Whole), #{external => join})
+                ),
+                {public_message, #{
+                    content := #{content := {commit, Commit}},
+                    auth := #{confirmation_tag := Tag}
+                }} = Whole,
+                Bytes = fuin_encode:commit(Commit),
+                Sign = [B, SignatureKey, fuin_group:me(Entered), Tag],
+                Failed = [
+                    Found
+                 || Round <- lists:seq(1, rounds() * 4),
+                    Found <- entered(
+                        {entering, Id, Round}, Reasons, B, Sign, Commit, damaged(Bytes, [Bytes])
+                    )
+                ],
+                told(entering, Id),
+                ?assertEqual([], Failed)
+            end}}
+     || Id <- ?SUITES
+    ].
+
+entered(Where, Reasons, Member, Sign, Whole, Bytes) ->
+    case decode(commit, Bytes) of
+        {error, malformed} ->
+            [];
+        {ok, Commit} ->
+            case called(?MODULE, outsider, Sign ++ [Commit]) of
+                %% Two suites sign the same thing the same way.
+                {Whole, _} ->
+                    [];
+                {_, Message} ->
+                    [
+                        Found
+                     || Opts <- [#{external => join}, #{external => {replace, 1}}, #{}],
+                        Found <- held(
+                            Where, strict, Reasons, fuin_group, handle, [Member, Message, Opts]
+                        )
+                    ] ++ asked(Where, Message);
+                _ ->
+                    []
+            end
+    end.
+
+%% Who comes in, asked of a commit before it is handled.
+asked(Where, Message) ->
+    case called(fuin_group, entering, [Message]) of
+        {ok, #{}, _} -> [];
+        {error, Reason} when Reason =:= sender; Reason =:= path; Reason =:= proposals -> [];
+        Other -> kept(Where, {entering, Other}, [Message])
+    end.
+
+-spec outsider(fuin_group:t(), binary(), non_neg_integer(), binary(), dynamic()) -> dynamic().
+outsider(Member, SignatureKey, Seat, Tag, Commit) ->
+    #{suite := Suite, context := #{group_id := GroupId, epoch := Epoch} = Context} = inside(Member),
+    Resigned =
+        case Commit of
+            #{path := #{leaf_node := Leaf} = Path} ->
+                Commit#{
+                    path := Path#{
+                        leaf_node := fuin_leaf_node:sign(Suite, SignatureKey, Leaf, {GroupId, Seat})
+                    }
+                };
+            _ ->
+                Commit
+        end,
+    #{auth := Auth} =
+        Signed = fuin_framing:sign(
+            Suite,
+            SignatureKey,
+            public_message,
+            #{
+                group_id => GroupId,
+                epoch => Epoch,
+                sender => new_member_commit,
+                authenticated_data => <<>>,
+                content => {commit, Resigned}
+            },
+            Context
+        ),
+    Tagged = Signed#{auth := Auth#{confirmation_tag := Tag}},
+    {Resigned, wire({public_message, fuin_framing:public(Suite, <<>>, Tagged, Context)})}.
 
 %% A member who changes the tree and makes the rest fit: the tree hash, the
 %% confirmation tag, the signature of the GroupInfo and the Welcome. A group
 %% that comes out of it works.
 trees_test_() ->
     [
-        {timeout, ?TIMEOUT,
-            {integer_to_list(Id), fun() ->
+        {timeout, limit(),
+            {name(Id), fun() ->
                 _ = rand:seed(exsss, {seed(), Id, 4}),
                 {ok, Suite} = fuin_suite:find(Id),
                 Reasons = reasons(),
@@ -311,7 +470,10 @@ trees_test_() ->
                 ?assertMatch(
                     {ok, _},
                     fuin_group:join(
-                        welcome(Suite, B, New, Nodes), NewKeyPackage, element(2, New), #{}
+                        welcome(Suite, B, New, Nodes, undefined),
+                        NewKeyPackage,
+                        element(2, New),
+                        #{}
                     )
                 ),
                 Failed = [
@@ -328,7 +490,13 @@ trees_test_() ->
     ].
 
 planted(Where, Reasons, Suite, Group, {KeyPackage, Private} = New, {Other, OthersPrivate}, Nodes) ->
-    case called(?MODULE, welcome, [Suite, Group, New, Nodes]) of
+    %% Half the time with a path secret, which is not one of the tree.
+    PathSecret =
+        case Where of
+            {_, _, Round} when Round rem 2 =:= 1 -> rand:bytes(fuin_suite:nh(Suite));
+            _ -> undefined
+        end,
+    case called(?MODULE, welcome, [Suite, Group, New, Nodes, PathSecret]) of
         {raised, _, _} ->
             [];
         Welcome ->
@@ -337,8 +505,9 @@ planted(Where, Reasons, Suite, Group, {KeyPackage, Private} = New, {Other, Other
                 held(Where, works, Reasons, fuin_group, enter, [Info, Other, OthersPrivate, #{}])
     end.
 
--spec welcome(fuin_suite:t(), fuin_group:t(), dynamic(), dynamic()) -> dynamic().
-welcome(Suite, Group, {KeyPackage, _}, Nodes) ->
+-spec welcome(fuin_suite:t(), fuin_group:t(), dynamic(), dynamic(), binary() | undefined) ->
+    dynamic().
+welcome(Suite, Group, {KeyPackage, _}, Nodes, PathSecret) ->
     Joiner = crypto:strong_rand_bytes(fuin_suite:nh(Suite)),
     fuin_welcome:seal(
         Suite,
@@ -346,7 +515,7 @@ welcome(Suite, Group, {KeyPackage, _}, Nodes) ->
         Joiner,
         fuin_key_schedule:psk_secret(Suite, []),
         [],
-        [{KeyPackage, undefined}]
+        [{KeyPackage, PathSecret}]
     ).
 
 %% The GroupInfo of the group with another tree in it, and what a joiner
@@ -446,10 +615,14 @@ rewritten(Nodes) ->
         {error, malformed} -> Nodes
     end.
 
-%% One call held against the rule. `strict`: nothing is taken. `works`: a
-%% group that comes back can be used.
+%% One call held against the rule. `strict`: nothing is taken, but the word
+%% that the one who handles it was removed, which it has no key to check.
+%% `works`: a group that comes back can be used.
 held(Where, Rule, Reasons, Module, Function, Args) ->
-    case called(Module, Function, Args) of
+    judged(Where, Rule, Reasons, Function, Args, called(Module, Function, Args)).
+
+judged(Where, Rule, Reasons, Function, Args, Result) ->
+    case Result of
         {error, Reason} ->
             case lists:member(Reason, Reasons) of
                 true -> [];
@@ -457,6 +630,8 @@ held(Where, Rule, Reasons, Module, Function, Args) ->
             end;
         {raised, Class, Reason} ->
             kept(Where, {raised, Function, Class, Reason}, Args);
+        {ok, {removed, _}, _} when Rule =:= strict ->
+            [];
         Taken when Rule =:= strict ->
             kept(Where, {taken, Function, element(1, Taken)}, Args);
         Taken when Rule =:= works ->
@@ -473,9 +648,7 @@ held(Where, Rule, Reasons, Module, Function, Args) ->
                     {commit, [Group, #{proposals => [{remove, other(Group)}]}]}
                 ],
                 Found <- used(Where, Reasons, Next, More, Args)
-            ];
-        _ ->
-            []
+            ]
     end.
 
 used(Where, Reasons, Function, Args, Before) ->
@@ -493,25 +666,38 @@ used(Where, Reasons, Function, Args, Before) ->
 
 other(Group) ->
     Me = fuin_group:me(Group),
-    case [Leaf || {Leaf, _} <- fuin_group:members(Group), Leaf =/= Me] of
-        [Leaf | _] -> Leaf;
+    case [Index || {Index, _} <- fuin_group:members(Group), Index =/= Me] of
+        [Index | _] -> Index;
         [] -> Me
     end.
 
 %% What failed, written down to run again: the keys are not the same twice.
+%% The groups go in whole, private keys and all. They are groups of this
+%% test, and nothing outside a test may do the same.
 kept({Way, Id, Round} = Where, What, Args) ->
-    Name = lists:flatten(io_lib:format("_build/fuzz/~s-~b-~b-~b.term", [Way, Id, seed(), Round])),
+    Name = lists:flatten(
+        io_lib:format("_build/fuzz/~s-~b-~b-~b-~b.term", [
+            Way, Id, seed(), Round, erlang:unique_integer([positive, monotonic])
+        ])
+    ),
     ok = filelib:ensure_dir(Name),
     ok = file:write_file(Name, term_to_binary({What, Args})),
     [{Where, What}].
 
 -spec called(module(), atom(), [dynamic()]) -> dynamic().
 called(Module, Function, Args) ->
+    {Pid, Monitor} = spawn_monitor(?MODULE, run, [self(), Module, Function, Args]),
     Result =
-        try
-            apply(Module, Function, Args)
-        catch
-            Class:Reason -> {raised, Class, Reason}
+        receive
+            {Pid, Returned} ->
+                true = erlang:demonitor(Monitor, [flush]),
+                Returned;
+            {'DOWN', Monitor, process, Pid, Down} ->
+                {raised, exit, Down}
+        after ?SLOW ->
+            true = erlang:demonitor(Monitor, [flush]),
+            true = exit(Pid, kill),
+            {raised, exit, slow}
         end,
     Outcome =
         case Result of
@@ -522,6 +708,20 @@ called(Module, Function, Args) ->
     Tally = tally(),
     _ = put(tally, Tally#{{Function, Outcome} => maps:get({Function, Outcome}, Tally, 0) + 1}),
     Result.
+
+%% A call in a process of its own, so that one that does not end can be
+%% ended.
+-spec run(pid(), module(), atom(), [dynamic()]) -> dynamic().
+run(Parent, Module, Function, Args) ->
+    Parent !
+        {
+            self(),
+            try
+                apply(Module, Function, Args)
+            catch
+                Class:Reason -> {raised, Class, Reason}
+            end
+        }.
 
 %% How often each call came to each end, for a run that asks: a way in that
 %% only ever meets one refusal tests little.
@@ -570,11 +770,10 @@ damaged(Bytes, Pool) ->
     damaged(Bytes, Pool, rand:uniform(3)).
 
 -spec damaged(binary(), [binary()], non_neg_integer()) -> binary().
-
 damaged(Bytes, _, 0) ->
     Bytes;
 damaged(<<>>, Pool, Left) ->
-    damaged(crypto:strong_rand_bytes(rand:uniform(8)), Pool, Left - 1);
+    damaged(rand:bytes(rand:uniform(8)), Pool, Left - 1);
 damaged(Bytes, Pool, Left) ->
     Size = byte_size(Bytes),
     At = rand:uniform(Size) - 1,
@@ -597,8 +796,7 @@ damaged(Bytes, Pool, Left) ->
             5 ->
                 <<Before/binary, Rest/binary>>;
             6 ->
-                <<Before/binary, (crypto:strong_rand_bytes(rand:uniform(8)))/binary, Byte,
-                    After/binary>>;
+                <<Before/binary, (rand:bytes(rand:uniform(8)))/binary, Byte, After/binary>>;
             7 ->
                 <<Before/binary, Slice/binary, Slice/binary, Rest/binary>>;
             8 ->
@@ -664,7 +862,8 @@ wire(Message) ->
     Decoded.
 
 %% The group term is opaque: what a member who cheats does with its own keys
-%% is reached through a function the type checker does not follow.
+%% is reached through a function neither type checker follows. A test may;
+%% nothing else reads a group this way.
 -spec inside(fuin_group:t()) -> dynamic().
 inside(Group) ->
     binary_to_term(term_to_binary(Group)).
