@@ -43,18 +43,16 @@ and nothing else of the group.
    group requires. Whether its credential type fits the members is not
    checked there. That depends on who is in the tree, a commit may remove a
    member with the same stroke, and a member that had refused the request
-   could not follow that commit. One that does not fit is left out when a
-   commit is made here. The members of a group take these by
-   one rule. A commit names the Add by its reference, so a member that
-   refused it, or never got it, cannot follow that commit and gets
-   `unknown_proposal`. Whether the one who asks may come in is judged before
-   committing, with `proposals/1` and `leave`.
+   could not follow such a commit from another implementation, which names
+   the request by reference. One that does not fit is left out when a
+   commit is made here. Whether the one who asks may come in is judged
+   before committing, with `proposals/1` and `leave`.
 3. **What they may send is held.** An external sender: Add, Remove, PSK,
    ReInit, group context extensions. One who asks: an Add of the key package
    whose key signed the message. Anything else, an Update or a commit among
    them, gives `sender`. A membership tag on either gives `membership_tag`.
 4. **A proposal from outside is committed like any other.** By reference,
-   by a member. It counts toward the limits of ADR 0003 and is left out of a
+   by a member, except as point 8 says. It counts toward the limits of ADR 0003 and is left out of a
    commit made here by the same rules. A ReInit waits and is never
    committed here, from outside as from a member.
 5. **The list is read.** The body of `external_senders` is decoded where a
@@ -75,6 +73,16 @@ and nothing else of the group.
    sender and `fuin_outside:ask/4` for one who asks. Neither takes a group:
    the sender has none. They take the group id and the epoch, which the
    sender has to learn from someone.
+8. **A request to be added is committed by value.** A commit made here
+   carries the Add itself, as an Add of the committer's, after the proposals
+   it names by reference. Any member may add any key package, so this is a
+   commit every member can follow, also one that refused the request under
+   point 2 or never got it. The request is then committed, not left out:
+   its reference is not among `dropped`, and `leave` keeps it out as it does
+   any other. Requests come last among the Adds: where two would add one
+   key package, or the tree has room for fewer, a member's Add is the one
+   that is kept. A request named by reference in a commit from someone else
+   is taken as before.
 
 ## Consequences
 
@@ -101,11 +109,17 @@ A proposal from outside has no membership tag either, so whoever carries one
 signed with ECDSA can make a second that verifies. Neither does more than
 dropping the message would. The delivery service is where to hold it back.
 
-A member whose `new_member` differs from the others' is left behind by the
-first commit that names such an Add. A commit made here could carry the Add
-itself and not its reference, and every member could follow it whatever it
-did with the request. That is not done here: it changes what `dropped` and
-`leave` mean for one kind of proposal, and is left for a later decision.
+`new_member` is each member's own, for each call, and nothing in the group
+says what the others do. Point 8 keeps that from splitting a group whose
+commits are made here. Another implementation may commit a request by its
+reference, and a member here that refused it, or never got it, gets
+`unknown_proposal` and is left behind. Members that share a group with such an implementation take
+requests by one rule.
+
+`leave` names a reference, not a key package. The same key package asked
+for again, or the same message signed again, is another reference. A caller
+that turns someone away judges each commit from `proposals/1`, by key
+package, and does not keep its refusal as a list of references.
 
 A group kept from before this, whose list of external senders does not
 decode or names a credential no leaf may hold, can no longer commit or follow a commit: every such call gives

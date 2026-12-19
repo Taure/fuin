@@ -49,8 +49,9 @@ These come up in normal use.
   to be added, without `new_member`. Also a ReInit proposal, which fuin does
   not do.
 - `unknown_proposal`: a commit names a proposal this member never got, or
-  refused: an Add from someone who asks to be added, taken by other members
-  with `new_member` and not here.
+  refused: an Add from someone who asks to be added, which a member of
+  another implementation took and named by its reference. A commit made by
+  fuin carries such an Add by value.
 - `psk`: a PSK that is named is not among those the caller gave, or is a
   resumption PSK this member cannot use. For a commit, see above.
 - `staged`: `fuin_group:commit/2` on a group that has a commit staged.

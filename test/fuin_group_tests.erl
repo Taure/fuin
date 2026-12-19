@@ -3006,6 +3006,127 @@ ask_test_() ->
      || Id <- lists:seq(1, 7)
     ].
 
+%% A request to be added goes into the commit itself, after what goes by
+%% reference, so a member that refused the request follows the commit. What
+%% `leave` names stays out.
+carried_test_() ->
+    [
+        {timeout, 120,
+            {integer_to_list(Id), fun() ->
+                {ok, Suite} = fuin_suite:find(Id),
+                {Signer, [A, B, C]} = served(Suite, [~"a", ~"b", ~"c"]),
+                {KeyPackage, Private} = member(Suite, ~"d"),
+                GroupId = fuin_group:id(A),
+                Ask = wire(fuin_outside:ask(KeyPackage, Private, GroupId, 1)),
+                Remove = wire(fuin_outside:propose(Suite, Signer, GroupId, 1, 0, {remove, 2})),
+                Opts = #{new_member => true},
+                {ok, {proposal, new_member, Asked}, A1} = fuin_group:handle(A, Ask, Opts),
+                {ok, {proposal, {external, 0}, Removed}, A2} = fuin_group:handle(A1, Remove, #{}),
+                ?assertEqual({error, unsupported}, fuin_group:handle(B, Ask, #{})),
+                {ok, _, B1} = fuin_group:handle(B, Remove, #{}),
+                {ok, _, C1} = fuin_group:handle(C, Remove, #{}),
+
+                {ok, #{commit := Without, welcome := undefined, dropped := [Asked]}, _} =
+                    fuin_group:commit(A2, #{leave => [Asked], wire => public_message}),
+                ?assertMatch(
+                    {public_message, #{
+                        content := #{content := {commit, #{proposals := [{reference, Removed}]}}}
+                    }},
+                    Without
+                ),
+
+                {ok, #{commit := Commit, welcome := Welcome, dropped := []}, Staged} =
+                    fuin_group:commit(A2, #{wire => public_message}),
+                ?assertMatch(
+                    {public_message, #{
+                        content := #{
+                            content :=
+                                {commit, #{
+                                    proposals := [
+                                        {reference, Removed}, {proposal, {add, KeyPackage}}
+                                    ]
+                                }}
+                        }
+                    }},
+                    Commit
+                ),
+                {ok, A3} = fuin_group:merge(Staged),
+                {ok, {commit, 0}, B2} = fuin_group:handle(B1, wire(Commit), #{}),
+                ?assertMatch({ok, {removed, _}, _}, fuin_group:handle(C1, wire(Commit), #{})),
+                {welcome, Sealed} = wire(Welcome),
+                {ok, D} = fuin_group:join(Sealed, KeyPackage, Private, #{}),
+                ?assertEqual(
+                    [fuin_group:authenticator(A3), fuin_group:authenticator(A3)],
+                    [fuin_group:authenticator(B2), fuin_group:authenticator(D)]
+                ),
+                ?assertEqual([], fuin_group:proposals(A3)),
+                {ok, Message, _} = fuin_group:seal(D, ~"hello", #{}),
+                ?assertMatch(
+                    {ok, {application, _, ~"hello"}, _}, fuin_group:handle(B2, wire(Message), #{})
+                )
+            end}}
+     || Id <- lists:seq(1, 7)
+    ].
+
+%% When what waits cannot all be committed, a request that can is still
+%% carried, and a member that never got it follows. A request for a key
+%% package that a member adds too is the one left out.
+narrowed_test_() ->
+    [
+        {timeout, 120,
+            {integer_to_list(Id), fun() ->
+                {ok, Suite} = fuin_suite:find(Id),
+                {Signer, [A, B]} = served(Suite, [~"a", ~"b"]),
+                {KeyPackage, Private} = member(Suite, ~"d"),
+                GroupId = fuin_group:id(A),
+                Opts = #{new_member => true},
+                Ask = wire(fuin_outside:ask(KeyPackage, Private, GroupId, 1)),
+                Self = wire(fuin_outside:propose(Suite, Signer, GroupId, 1, 0, {remove, 0})),
+                {ok, {proposal, new_member, Asked}, A1} = fuin_group:handle(A, Ask, Opts),
+                {ok, {proposal, {external, 0}, Removed}, A2} = fuin_group:handle(A1, Self, #{}),
+                {ok, _, B1} = fuin_group:handle(B, Self, #{}),
+                {ok, #{commit := Commit, dropped := [Removed]}, _} =
+                    fuin_group:commit(A2, #{wire => public_message}),
+                ?assertEqual([{proposal, {add, KeyPackage}}], carrying(Commit)),
+                ?assertMatch({ok, {commit, 0}, _}, fuin_group:handle(B1, wire(Commit), #{})),
+
+                {ok, #{commit := Inline, dropped := [Asked]}, _} =
+                    fuin_group:commit(A1, #{
+                        wire => public_message, proposals => [{add, KeyPackage}]
+                    }),
+                ?assertEqual([{proposal, {add, KeyPackage}}], carrying(Inline)),
+                ?assertMatch({ok, {commit, 0}, _}, fuin_group:handle(B, wire(Inline), #{})),
+
+                Added = wire(fuin_outside:propose(Suite, Signer, GroupId, 1, 0, {add, KeyPackage})),
+                {ok, {proposal, {external, 0}, Listed}, A3} = fuin_group:handle(A1, Added, #{}),
+                {ok, _, B3} = fuin_group:handle(B, Added, #{}),
+                {ok, #{commit := Both, dropped := [Asked]}, _} =
+                    fuin_group:commit(A3, #{wire => public_message}),
+                ?assertEqual([{reference, Listed}], carrying(Both)),
+                ?assertMatch({ok, {commit, 0}, _}, fuin_group:handle(B3, wire(Both), #{}))
+            end}}
+     || Id <- lists:seq(1, 7)
+    ].
+
+%% The proposals a public commit names, as they stand in it.
+carrying({public_message, #{content := #{content := {commit, #{proposals := Proposals}}}}}) ->
+    Proposals.
+
+%% A request named by reference in a commit from another is found by one who
+%% took it, up to the tag this commit does not have, and not by one who did
+%% not.
+referred_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    [A, B, C] = grown(Suite, [~"a", ~"b", ~"c"], #{}),
+    {KeyPackage, Private} = member(Suite, ~"d"),
+    Ask = wire(fuin_outside:ask(KeyPackage, Private, fuin_group:id(A), 1)),
+    Opts = #{new_member => true},
+    {ok, {proposal, new_member, Asked}, A1} = fuin_group:handle(A, Ask, Opts),
+    {ok, _, B1} = fuin_group:handle(B, Ask, Opts),
+    Commit = forged(A1, {commit, #{proposals => [{reference, Asked}], path => undefined}}),
+    ?assertEqual({error, confirmation_tag}, fuin_group:handle(B1, Commit, #{})),
+    ?assertEqual({error, unknown_proposal}, fuin_group:handle(C, Commit, #{})).
+
 %% What is refused, and why.
 shut_out_test_() ->
     {ok, Suite} = fuin_suite:find(1),

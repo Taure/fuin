@@ -195,10 +195,12 @@ There is no `now` here either, for the same reason as in `join/4`.
 - `new_member`: `true` takes an Add proposal that someone outside the group
   sent for itself. Without it such a proposal is refused: anyone who knows
   the group and its epoch can send one, and each that is taken waits with the
-  others until a commit. The members of a group take these by one rule: a
-  commit names such an Add by its reference, and a member that refused it, or
-  never got it, cannot follow that commit. Whether the one who asks may come
-  in is judged before committing, with `leave`, not here.
+  others until a commit. A commit made here carries such an Add itself, so
+  a member that refused the request, or never got it, follows that commit
+  all the same. Another implementation may name it by its reference, and
+  then a member that refused it cannot follow: members that share a group
+  with such an implementation take these by one rule. Whether the one who asks may come in is
+  judged before committing, with `leave`, not here.
 """.
 -type handle_options() :: #{
     psks => #{binary() => binary()},
@@ -1631,9 +1633,12 @@ wrapped(Group, #{wire_format := private_message} = Signed, Opts) ->
 Commits the proposals that wait and the ones given in `proposals`, section
 12.4.1.
 
-What waits from outside the group, from a sender the group lists or from
-someone who asked to be added, is committed like a member's unless `leave`
-names it.
+What waits from outside the group is committed like a member's unless
+`leave` names it. An Add from someone who asked to be added goes into the
+commit itself, as an Add of this member's, after the proposals that go by
+reference: a member that did not take the request can follow the commit.
+Where two would add one key package, or the tree has room for fewer, the
+request is the one left out.
 
 A proposal that waits and cannot be committed is left out, and its reference
 comes back in `dropped`: one that is not valid, one for a leaf or a key that
@@ -1663,7 +1668,7 @@ commit(Group, Opts) ->
         #{me := Me, pending := Pending, staged := Staged, limits := #{proposals := Limit}} = Group,
         Left = maps:get(leave, Opts, []),
         [] = [Ref || Ref <- Left, not is_binary(Ref)],
-        Waiting = [Each || {Ref, _, _} = Each <- Pending, not lists:member(Ref, Left)],
+        Waiting = carried(Me, [Each || {Ref, _, _} = Each <- Pending, not lists:member(Ref, Left)]),
         Inline = [{Me, inline(Group, Spec)} || Spec <- maps:get(proposals, Opts, [])],
         maybe
             ok ?= check(Staged =:= undefined, staged),
@@ -1677,16 +1682,32 @@ commit(Group, Opts) ->
             {Kept, Change, Psks} = chosen(Group, Waiting, Inline, Opts),
             List = listed(Kept) ++ Inline,
             ok ?= check(length(List) =< Limit, too_many),
-            Proposals =
-                [{reference, Ref} || {Ref, _, _} <- Kept] ++ [{proposal, P} || {_, P} <- Inline],
+            Asked = [Ref || {Ref, new_member, _} <- Pending],
+            Proposals = [item(Asked, Each) || Each <- Kept] ++ [{proposal, P} || {_, P} <- Inline],
             Pathed = maps:get(path, Opts, true) orelse path_required(List),
-            Dropped = [Ref || {Ref, _, _} = Each <- Pending, not lists:member(Each, Kept)],
+            Taken = [Ref || {Ref, _, _} <- Kept],
+            Dropped = [Ref || {Ref, _, _} <- Pending, not lists:member(Ref, Taken)],
             committed(Group, Change, Psks, Proposals, Pathed, Dropped, Opts)
         else
             {error, Reason} -> {error, Reason}
         end
     catch
         error:_ -> error(badarg)
+    end.
+
+%% What someone outside asked for is checked as those who get the commit
+%% take it: an Add by value is the committer's, and these go last.
+-spec carried(fuin_wire:u32(), [pending()]) -> [pending()].
+carried(Me, Waiting) ->
+    [Each || {_, Sender, _} = Each <- Waiting, Sender =/= new_member] ++
+        [{Ref, Me, Proposal} || {Ref, new_member, Proposal} <- Waiting].
+
+%% In the order that was checked: what was asked for by value, the rest by
+%% reference.
+item(Asked, {Ref, _, Proposal}) ->
+    case lists:member(Ref, Asked) of
+        true -> {proposal, Proposal};
+        false -> {reference, Ref}
     end.
 
 inline(Group, Spec) when Spec =/= update ->
