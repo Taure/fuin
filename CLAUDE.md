@@ -28,6 +28,7 @@ Messaging Layer Security (RFC 9420) in pure Erlang.
 ```sh
 scripts/vectors.sh   # once, and after the pinned commit changes
 rebar3 eunit
+FUIN_FUZZ_ROUNDS=4000 FUIN_FUZZ_SEED=7 rebar3 eunit --module fuin_fuzz_tests
 rebar3 fmt
 rebar3 xref
 rebar3 dialyzer
@@ -38,6 +39,9 @@ elp eqwalize-all
 
 - `src/` the library
 - `test/fuin_vectors.erl` loads a vector file by name
+- `test/fuin_fuzz_tests.erl` hands damaged input to everything that takes
+  input from outside; a pull request runs a little of it and the `Fuzz`
+  workflow a lot, every night
 - `scripts/vectors.sh` fetches the vectors; the commit is pinned inside it
 - `interop/ts-mls/` swaps messages with ts-mls in a container; `run.sh` runs it
 - `interop/mlswg/` the client for the working group's interop harness, a
