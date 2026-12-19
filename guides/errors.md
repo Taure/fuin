@@ -48,7 +48,9 @@ These come up in normal use.
   from before fuin took such commits. An Add from someone outside who asks
   to be added, without `new_member`. Also a ReInit proposal, which fuin does
   not do.
-- `unknown_proposal`: a commit names a proposal this member never got.
+- `unknown_proposal`: a commit names a proposal this member never got, or
+  refused: an Add from someone who asks to be added, taken by other members
+  with `new_member` and not here.
 - `psk`: a PSK that is named is not among those the caller gave, or is a
   resumption PSK this member cannot use. For a commit, see above.
 - `staged`: `fuin_group:commit/2` on a group that has a commit staged.
@@ -124,7 +126,7 @@ The proposal, the commit or the leaf is well made and not allowed.
 - `capabilities`: a leaf does not list what the group requires.
 - `extensions`: a leaf has an extension it does not list, or the group
   context has one fuin does not take, or a list of external senders that
-  does not decode or is there twice.
+  does not decode, is there twice or names a credential no leaf may hold.
 - `source`: a leaf is of the wrong kind for its place: one from a key
   package in an Update, for one.
 - `lifetime`: a key package is outside its lifetime at the `now` given.

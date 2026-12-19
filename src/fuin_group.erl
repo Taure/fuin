@@ -928,15 +928,17 @@ opened(
 ) ->
     %% The key is the one the key package brings, as for a commit from
     %% outside: the signature shows that whoever asks holds it, and no more.
-    %% The key package is held to what an Add made here is, so that what no
-    %% commit could take does not wait.
-    #{suite := Suite, context := Context} = Group,
+    %% The key package is checked for what no commit could mend. Whether its
+    %% credential fits the members is for the commit, which may remove one.
+    #{suite := Suite, context := #{extensions := Extensions} = Context} = Group,
     #{leaf_node := #{signature_key := PublicKey}} = KeyPackage,
     maybe
         ok ?= check(maps:get(new_member, Opts, false), unsupported),
+        ok ?= room(Group),
         ok ?= check(fuin_suite:encoded(Suite, PublicKey), signature_key),
         {ok, Signed} ?= fuin_framing:check_public(Suite, <<>>, PublicKey, Message, Context),
-        ok ?= sendable(Group, {add, KeyPackage}, maps:get(now, Opts, undefined), []),
+        {ok, Rules} ?= rules(Extensions, maps:get(now, Opts, undefined)),
+        ok ?= fuin_key_package:check(Suite, KeyPackage, Rules),
         {ok, Signed, Group}
     else
         {error, Reason} -> {error, Reason}
@@ -1190,6 +1192,9 @@ changed(Group, Committer, List, Now) ->
         limits := #{leaves := MaxLeaves}
     } = Group,
     Updates = [{Sender, Leaf} || {Sender, {update, Leaf}} <- List, is_integer(Sender)],
+    %% No Update from outside is kept, so this is empty. It is held all the
+    %% same: one that got here would be left out of the commit without a word.
+    Strays = [Sender || {Sender, {update, _}} <- List, not is_integer(Sender)],
     Removes = [Leaf || {_, {remove, Leaf}} <- List],
     Adds = [KeyPackage || {_, {add, KeyPackage}} <- List],
     Ids = [Id || {_, {psk, Id}} <- List],
@@ -1202,7 +1207,8 @@ changed(Group, Committer, List, Now) ->
         ok ?=
             check(
                 not lists:member(Committer, Targets) andalso not repeated(Targets) andalso
-                    not repeated(Ids) andalso length(Replaced) =< 1 andalso Inits =:= [],
+                    not repeated(Ids) andalso length(Replaced) =< 1 andalso Inits =:= [] andalso
+                    Strays =:= [],
                 proposals
             ),
         Extensions =

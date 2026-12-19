@@ -302,7 +302,8 @@ badarg_test_() ->
             )
         ].
 
-%% A key package that a commit could not take does not wait.
+%% A key package that no commit could take does not wait. One whose
+%% credential does not fit the members waits, and a commit leaves it out.
 unfit_test() ->
     {ok, Suite} = fuin_suite:find(1),
     [A | _] = grown(Suite, [~"a", ~"b"], #{}),
@@ -314,7 +315,9 @@ unfit_test() ->
         #{credentials => [x509]}
     ),
     Ask = wire(fuin_outside:ask(Certified, CertifiedPrivate, fuin_group:id(A), 1)),
-    ?assertEqual({error, credential}, fuin_group:handle(A, Ask, #{new_member => true})),
+    ?assertEqual({error, credential}, fuin_group:propose(A, {add, Certified}, #{})),
+    {ok, {proposal, new_member, Ref}, A1} = fuin_group:handle(A, Ask, #{new_member => true}),
+    ?assertMatch({ok, #{dropped := [Ref], welcome := undefined}, _}, fuin_group:commit(A1, #{})),
     {Old, OldPrivate} = fuin_key_package:new(Suite, fuin_suite:key_pair(Suite), ~"c", {0, 1}),
     Late = wire(fuin_outside:ask(Old, OldPrivate, fuin_group:id(A), 1)),
     ?assertEqual({error, lifetime}, fuin_group:handle(A, Late, #{new_member => true, now => 2})),

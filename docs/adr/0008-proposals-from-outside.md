@@ -38,8 +38,13 @@ and nothing else of the group.
    and a proposal that is taken waits in the state of every member. Without
    `new_member => true` it gives `unsupported`, as a commit from outside does
    without `external` ([ADR 0006](0006-external-commits.md)). With it the key
-   package is checked on the way in, as for an Add made here, so that what
-   cannot be committed does not wait. The members of a group take these by
+   package is checked on the way in for what no commit could mend: its
+   signatures, its suite, its lifetime, its own credential and what the
+   group requires. Whether its credential type fits the members is not
+   checked there. That depends on who is in the tree, a commit may remove a
+   member with the same stroke, and a member that had refused the request
+   could not follow that commit. One that does not fit is left out when a
+   commit is made here. The members of a group take these by
    one rule. A commit names the Add by its reference, so a member that
    refused it, or never got it, cannot follow that commit and gets
    `unknown_proposal`. Whether the one who asks may come in is judged before
@@ -103,7 +108,7 @@ did with the request. That is not done here: it changes what `dropped` and
 `leave` mean for one kind of proposal, and is left for a later decision.
 
 A group kept from before this, whose list of external senders does not
-decode, can no longer commit or follow a commit: every such call gives
+decode or names a credential no leaf may hold, can no longer commit or follow a commit: every such call gives
 `extensions`. No group made or joined with this library since has one.
 
 The working group's interop harness has eight scenarios for this. Seven run,
