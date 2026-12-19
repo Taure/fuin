@@ -17,8 +17,13 @@ refused() ->
         ~"all_together_bob_proposes" => [{~"bob", 13}, {~"alice", 16}]
     }.
 
+%% Scenarios that need what fuin does not do at all, by file. They are not
+%% run: `external_reinit` ends in a ReInit.
+left_out() ->
+    #{"external_proposals" => [~"external_reinit"]}.
+
 files() ->
-    ["welcome_join", "application", "commit", "external_join"].
+    ["welcome_join", "application", "commit", "external_join", "external_proposals"].
 
 %% One scenario of hundreds of members. The runner hands them to the clients
 %% one way, which it draws, and not every way there is.
@@ -85,7 +90,7 @@ ways("drawn") -> drawn.
 
 written(File, From, To) ->
     Name = File ++ ".json",
-    Scripts = scripts(filename:join(From, Name)),
+    Scripts = maps:without(maps:get(File, left_out(), []), scripts(filename:join(From, Name))),
     Kept = maps:without(maps:keys(refused()), Scripts),
     ok = file:write_file(filename:join(To, Name), json:encode(#{~"scripts" => Kept})),
     maps:to_list(maps:with(maps:keys(refused()), Scripts)).

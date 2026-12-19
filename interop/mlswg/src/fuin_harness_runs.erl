@@ -208,8 +208,9 @@ named(Script, Failure) ->
     [shown(Script), ": ", Failure].
 
 %% As the runner counts them, for the steps the scenario files here have: who
-%% acts in a step, who a group is created with, and who comes into one by a
-%% commit of its own. A count that is off fails.
+%% acts in a step, who a group is created with, who comes into one by a
+%% commit of its own, who asks to be added, and who is listed to propose from
+%% outside. A count that is off fails.
 members(Steps) ->
     length(lists:usort(lists:append([acting(Step) || Step <- Steps]))).
 
@@ -218,8 +219,12 @@ acting(#{~"actor" := Actor, ~"action" := ~"createGroup"} = Step) ->
         Members when is_list(Members) -> [Actor | Members];
         _ -> [Actor]
     end;
-acting(#{~"actor" := Actor, ~"action" := ~"externalJoin", ~"joiner" := Joiner}) ->
+acting(#{~"actor" := Actor, ~"action" := Action, ~"joiner" := Joiner}) when
+    Action =:= ~"externalJoin"; Action =:= ~"newMemberAddProposal"
+->
     [Actor, Joiner];
+acting(#{~"actor" := Actor, ~"action" := ~"addExternalSigner", ~"signer" := Signer}) ->
+    [Actor, Signer];
 acting(#{~"actor" := Actor}) ->
     [Actor];
 acting(_) ->

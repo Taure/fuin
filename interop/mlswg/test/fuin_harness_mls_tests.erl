@@ -342,3 +342,113 @@ outside(Suite, Encrypt) ->
     {#{epoch_authenticator := Last}, _} = ok(
         handle_commit, #{state_id => Again, commit => Third, proposal => [Update]}, I13
     ).
+
+proposed_test_() ->
+    [
+        {timeout, 60, {name(Suite, Encrypt), ?_test(proposed(Suite, Encrypt))}}
+     || Suite <- [1, 2, 3, 4, 5, 6, 7], Encrypt <- [false, true]
+    ].
+
+%% An external signer is listed, adds one and removes one, and someone asks to
+%% be added and is.
+proposed(Suite, Encrypt) ->
+    {#{state_id := Alice}, I1} = ok(
+        create_group,
+        #{
+            group_id => ~"group",
+            cipher_suite => Suite,
+            encrypt_handshake => Encrypt,
+            identity => ~"alice"
+        },
+        fuin_harness_mls:new()
+    ),
+    {#{signer_id := Signer, external_sender := Sender}, I2} = ok(
+        create_external_signer, #{cipher_suite => Suite, identity => ~"ds"}, I1
+    ),
+    {#{proposal := Listed, signer_index := 0}, I3} = ok(
+        add_external_signer, #{state_id => Alice, external_sender => Sender}, I2
+    ),
+    {#{}, I4} = ok(commit, #{state_id => Alice, by_reference => [Listed]}, I3),
+    {#{}, I5} = ok(handle_pending_commit, #{state_id => Alice}, I4),
+    {#{group_info := Info, ratchet_tree := Tree}, I6} = ok(
+        group_info, #{state_id => Alice, external_tree => true}, I5
+    ),
+    {#{transaction_id := Pending, key_package := KeyPackage}, I7} = ok(
+        create_key_package, #{cipher_suite => Suite, identity => ~"bob"}, I6
+    ),
+    {#{proposal := Add}, I8} = ok(
+        external_signer_proposal,
+        #{
+            signer_id => Signer,
+            group_info => Info,
+            ratchet_tree => Tree,
+            description => #{proposal_type => ~"add", key_package => KeyPackage}
+        },
+        I7
+    ),
+    {#{welcome := Welcome}, I9} = ok(commit, #{state_id => Alice, by_reference => [Add]}, I8),
+    {#{epoch_authenticator := Second}, I10} = ok(handle_pending_commit, #{state_id => Alice}, I9),
+    {#{state_id := Bob, epoch_authenticator := Second}, I11} = ok(
+        join_group,
+        #{transaction_id => Pending, welcome => Welcome, encrypt_handshake => Encrypt},
+        I10
+    ),
+    {#{group_info := Open}, I12} = ok(group_info, #{state_id => Alice}, I11),
+    {#{transaction_id := Asking, proposal := Ask} = Asked, I13} = ok(
+        new_member_add_proposal, #{group_info => Open, identity => ~"carol"}, I12
+    ),
+    [proposal, transaction_id] = lists:sort(maps:keys(Asked)),
+    {#{commit := Commit, welcome := Next}, I14} = ok(
+        commit, #{state_id => Alice, by_reference => [Ask]}, I13
+    ),
+    {#{epoch_authenticator := Third}, I15} = ok(handle_pending_commit, #{state_id => Alice}, I14),
+    {#{epoch_authenticator := Third}, I16} = ok(
+        handle_commit, #{state_id => Bob, proposal => [Ask], commit => Commit}, I15
+    ),
+    {#{epoch_authenticator := Third}, I17} = ok(
+        join_group,
+        #{transaction_id => Asking, welcome => Next, encrypt_handshake => Encrypt},
+        I16
+    ),
+    {#{group_info := Third3}, I18} = ok(group_info, #{state_id => Alice}, I17),
+    {#{proposal := Remove}, I19} = ok(
+        external_signer_proposal,
+        #{
+            signer_id => Signer,
+            group_info => Third3,
+            description => #{proposal_type => ~"remove", removed_id => ~"carol"}
+        },
+        I18
+    ),
+    {#{commit := Last}, I20} = ok(commit, #{state_id => Bob, by_reference => [Remove]}, I19),
+    {#{epoch_authenticator := Fourth}, I21} = ok(handle_pending_commit, #{state_id => Bob}, I20),
+    {#{epoch_authenticator := Fourth}, I22} = ok(
+        handle_commit, #{state_id => Alice, proposal => [Remove], commit => Last}, I21
+    ),
+    {{error, unknown_id}, I22} = fuin_harness_mls:call(
+        external_signer_proposal, #{signer_id => Alice, group_info => Third3}, I22
+    ),
+    {{error, unsupported}, I22} = fuin_harness_mls:call(
+        external_signer_proposal,
+        #{
+            signer_id => Signer,
+            group_info => Third3,
+            description => #{proposal_type => ~"reinit"}
+        },
+        I22
+    ),
+    {{error, not_a_member}, I22} = fuin_harness_mls:call(
+        external_signer_proposal,
+        #{
+            signer_id => Signer,
+            group_info => Third3,
+            description => #{proposal_type => ~"remove", removed_id => ~"nobody"}
+        },
+        I22
+    ),
+    {{error, malformed}, I22} = fuin_harness_mls:call(
+        add_external_signer, #{state_id => Alice, external_sender => ~"no sender"}, I22
+    ),
+    {#{}, _} = ok(
+        store_psk, #{state_or_transaction_id => Signer, psk_id => ~"id", psk_secret => ~"s"}, I22
+    ).

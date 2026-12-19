@@ -16,6 +16,22 @@ both_test() ->
         check(runs([2], [~"fuin", ~"OpenMLS"]), asked([2], 2, 0))
     ).
 
+%% Who asks to be added and who is listed to propose from outside are handed
+%% to a client like any member.
+outside_test() ->
+    Scripts = #{
+        ~"outside" => [
+            #{~"action" => ~"createGroup", ~"actor" => ~"alice"},
+            #{~"action" => ~"newMemberAddProposal", ~"actor" => ~"alice", ~"joiner" => ~"bob"},
+            #{~"action" => ~"addExternalSigner", ~"actor" => ~"alice", ~"signer" => ~"ds"}
+        ]
+    },
+    Runs = #{~"outside" => runs([2], [~"fuin", ~"OpenMLS"], [~"alice", ~"bob", ~"ds"])},
+    ?assertMatch(
+        #{runs := 16, mixed := 12, failures := []},
+        fuin_harness_runs:check(Scripts, Runs, asked([2], 2, 0))
+    ).
+
 fewer_test() ->
     Runs = #{~"pair" := [_ | Pair]} = runs([2], [~"fuin", ~"OpenMLS"]),
     [_, _] = failures(Runs#{~"pair" := Pair}, asked([2], 2, 0)),

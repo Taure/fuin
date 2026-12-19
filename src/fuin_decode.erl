@@ -39,7 +39,8 @@ the size of the input.
     ratchet_tree/1,
     ratchet_tree/2,
     required_capabilities/1,
-    external_senders/1
+    external_senders/1,
+    external_sender/1
 ]).
 
 -export_type([whole/1]).
@@ -155,9 +156,14 @@ required_capabilities(Bin0) ->
 -doc "The data of an external_senders extension.".
 -spec external_senders(binary()) -> whole([fuin_wire:external_sender()]).
 external_senders(Bin) ->
-    whole(many(fun external_sender/1, Bin)).
+    whole(many(fun listed/1, Bin)).
 
-external_sender(Bin0) ->
+-doc "One entry of an external_senders extension.".
+-spec external_sender(binary()) -> whole(fuin_wire:external_sender()).
+external_sender(Bin) ->
+    whole(listed(Bin)).
+
+listed(Bin0) ->
     maybe
         {ok, Key, Bin1} ?= vec(Bin0),
         {ok, Credential, Rest} ?= credential(Bin1),

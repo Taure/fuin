@@ -135,17 +135,17 @@ create_branch(_Ctx, _Request) -> refused(~"branching").
 -spec handle_branch(ctx:t(), map()) -> no_return().
 handle_branch(_Ctx, _Request) -> refused(~"branching").
 
--spec new_member_add_proposal(ctx:t(), map()) -> no_return().
-new_member_add_proposal(_Ctx, _Request) -> refused(~"proposals from outside the group").
+-spec new_member_add_proposal(ctx:t(), map()) -> {ok, map(), ctx:t()}.
+new_member_add_proposal(Ctx, Request) -> answer(Ctx, new_member_add_proposal, Request).
 
--spec create_external_signer(ctx:t(), map()) -> no_return().
-create_external_signer(_Ctx, _Request) -> refused(~"proposals from outside the group").
+-spec create_external_signer(ctx:t(), map()) -> {ok, map(), ctx:t()}.
+create_external_signer(Ctx, Request) -> answer(Ctx, create_external_signer, Request).
 
--spec add_external_signer(ctx:t(), map()) -> no_return().
-add_external_signer(_Ctx, _Request) -> refused(~"proposals from outside the group").
+-spec add_external_signer(ctx:t(), map()) -> {ok, map(), ctx:t()}.
+add_external_signer(Ctx, Request) -> answer(Ctx, add_external_signer, Request).
 
--spec external_signer_proposal(ctx:t(), map()) -> no_return().
-external_signer_proposal(_Ctx, _Request) -> refused(~"proposals from outside the group").
+-spec external_signer_proposal(ctx:t(), map()) -> {ok, map(), ctx:t()}.
+external_signer_proposal(Ctx, Request) -> answer(Ctx, external_signer_proposal, Request).
 
 -spec answer(ctx:t(), atom(), map()) -> {ok, map(), ctx:t()}.
 answer(Ctx, Name, Request) ->
