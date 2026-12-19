@@ -8,9 +8,10 @@ Pre-alpha. It passes the working group's test vectors for all seven cipher
 suites. It exchanges messages with ts-mls on all seven, in groups with basic
 credentials and in groups with X.509 ones, with ts-mls's ECDSA keys rewritten
 for three of the suites. Through the working group's interop harness it
-passes 20 of 22 scenarios with mls-rs on all seven suites and with OpenMLS on
-the three its client has, and refuses a part of the other two. It has not
-been audited. Do not protect real traffic with it.
+passes 27 of 30 scenarios with mls-rs on all seven suites and with OpenMLS on
+the three its client has, refuses a part of two, and does not run one, which
+ends in a ReInit. It has not been audited. Do not protect real traffic with
+it.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
@@ -58,6 +59,12 @@ The members take it with `fuin_group:handle/3` and `external`, which says
 whether it may replace a leaf and which. Who may come in that way is for the
 caller to decide, from what `fuin_group:entering/1` shows:
 [ADR 0006](docs/adr/0006-external-commits.md).
+
+A group can take proposals from senders who are not in it: those it lists
+in its `external_senders` extension, and, when the caller says so, someone
+who asks to be added. `fuin_outside` makes such proposals and
+`fuin_group:handle/3` takes them. A member still commits them:
+[ADR 0008](docs/adr/0008-proposals-from-outside.md).
 
 A member is named by a basic credential, as above, or by a chain of
 certificates: `fuin_key_package:new/5` takes `{x509, Chain}`, each

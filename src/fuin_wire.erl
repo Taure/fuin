@@ -58,6 +58,7 @@ The rules:
     tree_node/0,
     ratchet_tree/0,
     required/0,
+    external_sender/0,
     message/0
 ]).
 
@@ -227,6 +228,12 @@ The rules:
     parent_hash := binary(),
     unmerged_leaves := [u32()]
 }.
+
+-doc """
+One entry of an `external_senders` extension, section 12.1.8.1: someone who is
+not a member and may still send proposals to the group.
+""".
+-type external_sender() :: #{signature_key := binary(), credential := credential()}.
 
 -doc "The body of a `required_capabilities` extension, section 11.1.".
 -type required() :: #{extensions := [u16()], proposals := [u16()], credentials := [u16()]}.

@@ -197,3 +197,65 @@ not whether its sender may be in the group or in that leaf's place: that is
 for the caller to decide from what `fuin_group:entering/1` shows. A caller
 names its own leaf in `{replace, Leaf}` only for an identity it takes to be
 its own. See [ADR 0006](../docs/adr/0006-external-commits.md).
+
+## Proposals from outside
+
+Two kinds of sender who are not in the group can propose to it. Neither can
+commit: a member does that, and until then nothing has changed.
+
+This section starts over once more, from the group of three.
+
+The first is one the group lists. A delivery service that removes a member
+who is gone, say. The group puts its signature key and a credential in the
+`external_senders` extension of its context:
+
+```erlang
+{ServicePublic, ServicePrivate} = fuin_suite:key_pair(Suite),
+Senders = [#{signature_key => ServicePublic, credential => {basic, ~"service"}}],
+Listed = [{5, fuin_encode:external_senders(Senders)}],
+{ok, #{commit := Commit3}, Waiting5} =
+    fuin_group:commit(Alice0, #{proposals => [{extensions, Listed}]}),
+{ok, Alice7} = fuin_group:merge(Waiting5),
+{ok, {commit, 0}, Bob7} = fuin_group:handle(Bob0, Commit3, #{}),
+Senders = fuin_group:external_senders(Bob7).
+```
+
+A proposal of new extensions replaces them all, so one that lists a sender
+carries the extensions that stay.
+
+The service has no group. It needs the id of the group and its epoch, and
+its place in the list, counted from 0:
+
+```erlang
+Remove = fuin_outside:propose(
+    Suite, ServicePrivate, fuin_group:id(Alice7), fuin_group:epoch(Alice7), 0, {remove, 2}
+),
+{ok, {proposal, {external, 0}, Ref2}, Alice8} = fuin_group:handle(Alice7, Remove, #{}),
+[{Ref2, {external, 0}, {remove, 2}}] = fuin_group:proposals(Alice8),
+{ok, #{commit := Commit4, dropped := []}, _} = fuin_group:commit(Alice8, #{}).
+```
+
+The group agreed to the list, so `fuin_group:handle/3` takes such a proposal
+without being told to. Whether to commit it is the member's: `leave` keeps
+it out, as for any proposal that waits.
+
+The second kind is someone who asks to be added, with an Add for their own
+key package:
+
+```erlang
+ErinPair = fuin_suite:key_pair(Suite),
+{ErinKp, ErinPriv} = fuin_key_package:new(Suite, ErinPair, ~"erin", Forever),
+Ask = fuin_outside:ask(ErinKp, ErinPriv, fuin_group:id(Alice7), fuin_group:epoch(Alice7)),
+{error, unsupported} = fuin_group:handle(Alice7, Ask, #{}),
+{ok, {proposal, new_member, Ref3}, Alice9} =
+    fuin_group:handle(Alice7, Ask, #{new_member => true}),
+[{Ref3, new_member, {add, ErinKp}}] = fuin_group:proposals(Alice9).
+```
+
+Anyone who knows the id and the epoch can send one, so it is taken only with
+`new_member`. Every member of a group takes these by the same rule: a commit
+names the Add by its reference, and a member that refused it cannot follow
+that commit. Who may come in is decided before committing, not here. What waits is an Add like any other: the application looks at
+the credential in it before a commit made here takes it, see
+[The caller's part](the-callers-part.md). The Welcome of that commit is for
+the key package the asker kept.

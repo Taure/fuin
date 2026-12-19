@@ -34,6 +34,8 @@ without the other fails.
     group_info/1,
     group_info_tbs/1,
     required_capabilities/1,
+    external_senders/1,
+    external_sender/1,
     group_secrets/1,
     ratchet_tree/1
 ]).
@@ -252,6 +254,19 @@ required_capabilities(#{
         (numbers(16, Proposals))/binary,
         (numbers(16, Credentials))/binary
     >>.
+
+-doc """
+The data of an external_senders extension, type 5: put `{5, Data}` in the
+extensions of a group to let those senders propose from outside.
+""".
+-spec external_senders([fuin_wire:external_sender()]) -> binary().
+external_senders(Senders) ->
+    many([external_sender(Sender) || Sender <- Senders]).
+
+-doc "One entry of an external_senders extension.".
+-spec external_sender(fuin_wire:external_sender()) -> binary().
+external_sender(#{signature_key := Key, credential := Credential}) ->
+    <<(vec(Key))/binary, (credential(Credential))/binary>>.
 
 -doc "A GroupContext.".
 -spec group_context(fuin_wire:group_context()) -> binary().

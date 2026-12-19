@@ -15,8 +15,17 @@ exception: it has no way to be encrypted.
 fuin takes such a commit only when its caller says so, and leaves it to the
 caller who may come in. This caller has no one to ask and takes them all.
 
-An answer never carries a secret. A failure is the atom fuin gave, and a crash
-is the name of the function it happened in.
+A proposal from outside the group is always in the open, whatever the
+handshake of the group. One who asks to be added is taken: again there is no
+one to ask. An external signer here signs for a group it was only told of: it
+reads the group, the epoch and its own place in the list from a GroupInfo it
+does not check.
+
+An answer never carries a secret, so the private keys the harness has room
+for in the answer to one who asks to be added are left empty: the runner
+keeps them and gives them to no one.
+
+A failure is the atom fuin gave, and a crash is the name of the function it happened in.
 """.
 
 -export([new/0, call/3]).
@@ -35,7 +44,8 @@ is the name of the function it happened in.
     private := fuin_key_package:private(),
     psks := psks()
 }.
--type item() :: {state, state()} | {transaction, transaction()}.
+-type signer() :: #{suite := fuin_suite:t(), public := binary(), private := binary()}.
+-type item() :: {state, state()} | {transaction, transaction()} | {signer, signer()}.
 -type done() :: {ok, map(), items()} | {error, atom()}.
 -type psks() :: #{binary() => binary()}.
 -opaque items() :: #{next := pos_integer(), held := #{pos_integer() => item()}}.
@@ -235,6 +245,59 @@ done(group_context_extensions_proposal, #{state_id := Id} = Request, Items) ->
     else
         {error, Reason} when is_atom(Reason) -> {error, Reason}
     end;
+done(new_member_add_proposal, #{group_info := Bin, identity := Identity}, Items) ->
+    maybe
+        {ok, #{group_context := Context}} ?= group_info(Bin),
+        #{cipher_suite := SuiteId, group_id := GroupId, epoch := Epoch} = Context,
+        {ok, Suite} ?= fuin_suite:find(SuiteId),
+        {KeyPackage, Private} = fresh(Suite, Identity),
+        Message = fuin_outside:ask(KeyPackage, Private, GroupId, Epoch),
+        Item = {transaction, #{key_package => KeyPackage, private => Private, psks => #{}}},
+        {Id, Items1} = added(Item, Items),
+        {ok, #{transaction_id => Id, proposal => fuin_encode:message(Message)}, Items1}
+    else
+        {error, Reason} when is_atom(Reason) -> {error, Reason}
+    end;
+done(create_external_signer, #{cipher_suite := SuiteId, identity := Identity}, Items) ->
+    maybe
+        {ok, Suite} ?= fuin_suite:find(SuiteId),
+        {Public, Private} = fuin_suite:key_pair(Suite),
+        Sender = #{signature_key => Public, credential => {basic, Identity}},
+        Signer = #{suite => Suite, public => Public, private => Private},
+        {Id, Items1} = added({signer, Signer}, Items),
+        {ok, #{signer_id => Id, external_sender => fuin_encode:external_sender(Sender)}, Items1}
+    else
+        {error, Reason} when is_atom(Reason) -> {error, Reason}
+    end;
+done(add_external_signer, #{state_id := Id, external_sender := Bin}, Items) ->
+    maybe
+        {ok, #{group := Group} = State} ?= state(Id, Items),
+        {ok, Sender} ?= fuin_decode:external_sender(Bin),
+        Senders = fuin_group:external_senders(Group),
+        {group_info, #{group_context := #{extensions := Held}}} =
+            fuin_group:group_info(Group, #{ratchet_tree => false}),
+        Extensions =
+            [Extension || {Type, _} = Extension <- Held, Type =/= 5] ++
+                [{5, fuin_encode:external_senders(Senders ++ [Sender])}],
+        {ok, #{proposal := Proposal}, Items1} ?=
+            proposed(Id, State, {extensions, Extensions}, Items),
+        {ok, #{proposal => Proposal, signer_index => length(Senders)}, Items1}
+    else
+        {error, Reason} when is_atom(Reason) -> {error, Reason}
+    end;
+done(external_signer_proposal, #{signer_id := Id, group_info := Bin} = Request, Items) ->
+    maybe
+        {ok, #{suite := Suite, public := Public, private := Private}} ?= signer(Id, Items),
+        {ok, #{group_context := Context} = GroupInfo} ?= group_info(Bin),
+        #{group_id := GroupId, epoch := Epoch, extensions := Extensions} = Context,
+        {ok, Index} ?= listed(Public, Extensions),
+        {ok, Opts} ?= with_tree(maps:get(ratchet_tree, Request, ~""), #{}),
+        {ok, Proposal} ?= outside(maps:get(description, Request, #{}), GroupInfo, Opts),
+        Message = fuin_outside:propose(Suite, Private, GroupId, Epoch, Index, Proposal),
+        {ok, #{proposal => fuin_encode:message(Message)}, Items}
+    else
+        {error, Reason} when is_atom(Reason) -> {error, Reason}
+    end;
 done(commit, #{state_id := Id} = Request, Items) ->
     maybe
         {ok, #{group := Group, wire := Wire, psks := Psks} = State} ?= state(Id, Items),
@@ -301,7 +364,8 @@ taken([], Group, _, _) ->
 taken([Bin | Rest], Group, Wire, Held) ->
     maybe
         {ok, Message} ?= handshake(Bin, Wire),
-        {ok, Group1} ?= proposal(fuin_group:handle(Group, Message, Held), Group),
+        {ok, Group1} ?=
+            proposal(fuin_group:handle(Group, Message, Held#{new_member => true}), Group),
         taken(Rest, Group1, Wire, Held)
     else
         {error, Reason} when is_atom(Reason) -> {error, Reason}
@@ -312,7 +376,11 @@ handshake(Bin, Wire) ->
     case fuin_decode:message(Bin) of
         {ok, {Wire, _} = Message} ->
             {ok, Message};
-        {ok, {public_message, #{content := #{sender := new_member_commit}}} = Message} ->
+        {ok, {public_message, #{content := #{sender := Sender}}} = Message} when
+            Sender =:= new_member_commit; Sender =:= new_member_proposal
+        ->
+            {ok, Message};
+        {ok, {public_message, #{content := #{sender := {external, _}}}} = Message} ->
             {ok, Message};
         {ok, _} ->
             {error, wire};
@@ -366,6 +434,50 @@ described(#{proposal_type := ~"resumptionPSK", epoch_id := Epoch}, _) ->
 described(#{proposal_type := ~"groupContextExtensions"} = Description, _) ->
     {ok, {extensions, extensions(Description)}};
 described(_, _) ->
+    {error, unsupported}.
+
+%% The place a signer has in the list of external senders of a group.
+-spec listed(binary(), [fuin_wire:extension()]) -> {ok, fuin_wire:u32()} | {error, atom()}.
+listed(Public, Extensions) ->
+    maybe
+        [Data] ?= [Data || {5, Data} <- Extensions],
+        {ok, Senders} ?= fuin_decode:external_senders(Data),
+        [Index] ?=
+            [
+                Index
+             || {Index, #{signature_key := Key}} <- lists:enumerate(0, Senders), Key =:= Public
+            ],
+        {ok, Index}
+    else
+        {error, Reason} when is_atom(Reason) -> {error, Reason};
+        _ -> {error, sender}
+    end.
+
+%% What an external signer proposes. It has no group, so the leaf of the one
+%% to remove is read from the tree it was handed.
+-spec outside(map(), fuin_wire:group_info(), fuin_group:enter_options()) ->
+    {ok, fuin_outside:proposal()} | {error, atom()}.
+outside(#{proposal_type := ~"remove", removed_id := Identity}, GroupInfo, Opts) ->
+    maybe
+        {ok, [Remove]} ?= prior(true, Identity, GroupInfo, Opts),
+        {ok, Remove}
+    else
+        {error, Reason} when is_atom(Reason) -> {error, Reason}
+    end;
+outside(#{proposal_type := ~"add", key_package := Bin}, _, _) ->
+    maybe
+        {ok, KeyPackage} ?= key_package(Bin),
+        {ok, {add, KeyPackage}}
+    else
+        {error, Reason} when is_atom(Reason) -> {error, Reason}
+    end;
+outside(#{proposal_type := ~"externalPSK", psk_id := PskId}, _, _) ->
+    {ok, {psk, PskId}};
+outside(#{proposal_type := ~"resumptionPSK", epoch_id := Epoch}, _, _) ->
+    {ok, {resumption, Epoch}};
+outside(#{proposal_type := ~"groupContextExtensions"} = Description, _, _) ->
+    {ok, {extensions, extensions(Description)}};
+outside(_, _, _) ->
     {error, unsupported}.
 
 committed({ok, #{dropped := []}, _} = Committed) -> Committed;
@@ -436,7 +548,9 @@ entered(Group, Request, Psks) ->
 stored({state, #{psks := Psks} = State}, PskId, Secret) ->
     {state, State#{psks := Psks#{PskId => Secret}}};
 stored({transaction, #{psks := Psks} = Transaction}, PskId, Secret) ->
-    {transaction, Transaction#{psks := Psks#{PskId => Secret}}}.
+    {transaction, Transaction#{psks := Psks#{PskId => Secret}}};
+stored({signer, _} = Item, _, _) ->
+    Item.
 
 -spec moved(state(), fuin_group:t()) -> state().
 moved(#{group := Group} = State, Next) ->
@@ -562,6 +676,13 @@ held(Id, #{held := Held}) ->
 state(Id, Items) ->
     case held(Id, Items) of
         {ok, {state, State}} -> {ok, State};
+        _ -> {error, unknown_id}
+    end.
+
+-spec signer(pos_integer(), items()) -> {ok, signer()} | {error, unknown_id}.
+signer(Id, Items) ->
+    case held(Id, Items) of
+        {ok, {signer, Signer}} -> {ok, Signer};
         _ -> {error, unknown_id}
     end.
 

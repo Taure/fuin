@@ -45,9 +45,12 @@ These come up in normal use.
   `fuin_group:join/4`.
 - `unsupported`: a commit by someone who comes in with it, where `external`
   does not allow it or names another leaf, or where this group was kept
-  from before fuin took such commits. Also a ReInit proposal, which fuin
-  does not do.
-- `unknown_proposal`: a commit names a proposal this member never got.
+  from before fuin took such commits. An Add from someone outside who asks
+  to be added, without `new_member`. Also a ReInit proposal, which fuin does
+  not do.
+- `unknown_proposal`: a commit names a proposal this member never got, or
+  refused: an Add from someone who asks to be added, taken by other members
+  with `new_member` and not here.
 - `psk`: a PSK that is named is not among those the caller gave, or is a
   resumption PSK this member cannot use. For a commit, see above.
 - `staged`: `fuin_group:commit/2` on a group that has a commit staged.
@@ -87,12 +90,13 @@ the way.
 - `signature_key`: a signature key is not in the encoding of the suite, so
   no signature was checked under it.
 - `membership_tag`: the tag of a PublicMessage from a member is wrong or
-  missing.
+  missing, or a PublicMessage from outside the group has one.
 - `confirmation_tag`: the commit, the Welcome and this member do not come to
   the same epoch.
-- `sender`: the sender is not a member, or may not send that content: a
-  proposal from outside the group, for one. A PrivateMessage that names a
-  blank leaf or one outside the tree gives it too.
+- `sender`: the sender is not a member, or may not send that content: an
+  Update from outside the group, for one, or a proposal from an external
+  sender the group does not list. A PrivateMessage that names a blank leaf
+  or one outside the tree gives it too.
 - `application`: application data in a PublicMessage.
 - `invalid_key`: an encryption key or an init key is not one that can be
   encrypted to, or the init key of a key package is its leaf key.
@@ -121,7 +125,8 @@ The proposal, the commit or the leaf is well made and not allowed.
   empty, longer than 16, or holds an empty certificate.
 - `capabilities`: a leaf does not list what the group requires.
 - `extensions`: a leaf has an extension it does not list, or the group
-  context has one fuin does not take.
+  context has one fuin does not take, or a list of external senders that
+  does not decode, is there twice or names a credential no leaf may hold.
 - `source`: a leaf is of the wrong kind for its place: one from a key
   package in an Update, for one.
 - `lifetime`: a key package is outside its lifetime at the `now` given.

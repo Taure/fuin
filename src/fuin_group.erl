@@ -16,11 +16,14 @@ What it does:
 - coming into a group by a commit of one's own, from a GroupInfo that a
   member gives out, and taking such a commit when the caller says so;
 - external PSKs, and resumption PSKs of this group's own recent epochs;
+- proposals from outside the group: from a sender the group lists in its
+  `external_senders` extension, and, when the caller says so, an Add from
+  someone who asks to be added. `fuin_outside` makes them;
 - handshake messages as PublicMessage or PrivateMessage, application messages
   as PrivateMessage.
 
-What it refuses: proposals from outside the group, ReInit, branching, and a
-group context extension that is not one RFC 9420 defines.
+What it refuses: ReInit, branching, and a group context extension that is
+not one RFC 9420 defines.
 
 What is left to the caller:
 
@@ -61,6 +64,7 @@ and a nonce twice.
     me/1,
     members/1,
     proposals/1,
+    external_senders/1,
     tree/1,
     authenticator/1,
     export/4
@@ -77,6 +81,7 @@ and a nonce twice.
     commit_options/0,
     seal_options/0,
     proposal/0,
+    proposer/0,
     event/0,
     reason/0
 ]).
@@ -94,7 +99,7 @@ and a nonce twice.
     authentication := binary()
 }.
 
--type pending() :: {Ref :: binary(), Sender :: fuin_wire:u32(), fuin_wire:proposal()}.
+-type pending() :: {Ref :: binary(), proposer(), fuin_wire:proposal()}.
 
 -type limits() :: #{leaves := pos_integer(), proposals := pos_integer(), epochs := pos_integer()}.
 
@@ -186,12 +191,20 @@ There is no `now` here either, for the same reason as in `join/4`.
   `{replace, Leaf}` if they replace that leaf and no other. Without it, or
   with `false`, such a commit is refused. Who may come in, and in whose
   place, is for the caller to decide before the call: `entering/1` gives the
-  leaf node to judge and the leaf it would replace.
+  leaf node to judge and the leaf it would replace;
+- `new_member`: `true` takes an Add proposal that someone outside the group
+  sent for itself. Without it such a proposal is refused: anyone who knows
+  the group and its epoch can send one, and each that is taken waits with the
+  others until a commit. The members of a group take these by one rule: a
+  commit names such an Add by its reference, and a member that refused it, or
+  never got it, cannot follow that commit. Whether the one who asks may come
+  in is judged before committing, with `leave`, not here.
 """.
 -type handle_options() :: #{
     psks => #{binary() => binary()},
     now => fuin_wire:u64(),
-    external => false | join | {replace, Leaf :: fuin_wire:u32()}
+    external => false | join | {replace, Leaf :: fuin_wire:u32()},
+    new_member => boolean()
 }.
 
 -doc """
@@ -252,6 +265,13 @@ member.
     | {extensions, [fuin_wire:extension()]}.
 
 -doc """
+Who sent a proposal: a member by its leaf, an external sender by its place in
+the `external_senders` extension of the group, counted from 0, or
+`new_member`, someone outside who asks to be added.
+""".
+-type proposer() :: fuin_wire:u32() | {external, Index :: fuin_wire:u32()} | new_member.
+
+-doc """
 What a message was. `{entered, Leaf, Replaced}` is a commit by someone who
 came in with it and now has that leaf, and `Replaced` the leaf it removed, if
 it removed one: look both up with `members/1`, in the group that comes back
@@ -266,7 +286,7 @@ member.
 """.
 -type event() ::
     {application, Sender :: fuin_wire:u32(), Data :: binary()}
-    | {proposal, Sender :: fuin_wire:u32(), Ref :: binary()}
+    | {proposal, Sender :: proposer(), Ref :: binary()}
     | {commit, Sender :: fuin_wire:u32()}
     | {entered, Leaf :: fuin_wire:u32(), Replaced :: fuin_wire:u32() | undefined}
     | {removed, By :: fuin_wire:u32()}.
@@ -827,8 +847,9 @@ entering(_) ->
 -doc """
 Takes a message of the group: a PublicMessage or a PrivateMessage.
 
-A proposal is checked for who sent it and kept until a commit names it. A
-commit is checked in full and moves the group to the next epoch. A commit that
+A proposal is checked for who sent it and kept until a commit names it. One
+from outside the group is taken from a sender the group lists, and from
+someone who asks to be added only with `new_member`. A commit is checked in full and moves the group to the next epoch. A commit that
 was made here and comes back from the delivery service as a PublicMessage
 moves the group to what was staged; one sent as a PrivateMessage cannot be
 opened by its sender, so use `merge/1`.
@@ -843,8 +864,9 @@ leaf's place, is not checked here.
     {ok, event(), t()} | {error, reason()}.
 handle(Group, Message, Opts) ->
     try
-        true = known(Opts, [psks, now, external]),
+        true = known(Opts, [psks, now, external, new_member]),
         true = door(maps:get(external, Opts, false)),
+        true = is_boolean(maps:get(new_member, Opts, false)),
         maybe
             {ok, Signed, Group1} ?= opened(Group, Message, Opts),
             taken(Group1, Signed, Opts)
@@ -883,6 +905,44 @@ opened(
         #{} -> {error, path};
         {error, Reason} -> {error, Reason}
     end;
+opened(Group, {public_message, #{content := #{sender := {external, Index}}} = Message}, _) ->
+    %% Section 12.1.8: the group says who may propose from outside, in its
+    %% context, and the key is the one it lists at that place.
+    #{suite := Suite, context := #{extensions := Extensions} = Context} = Group,
+    maybe
+        {ok, Senders} ?= outsiders(Extensions),
+        #{signature_key := PublicKey} ?= placed(Index, Senders),
+        ok ?= check(fuin_suite:encoded(Suite, PublicKey), signature_key),
+        {ok, Signed} ?= fuin_framing:check_public(Suite, <<>>, PublicKey, Message, Context),
+        {ok, Signed, Group}
+    else
+        undefined -> {error, sender};
+        {error, Reason} -> {error, Reason}
+    end;
+opened(
+    Group,
+    {public_message,
+        #{content := #{sender := new_member_proposal, content := {proposal, {add, KeyPackage}}}} =
+            Message},
+    Opts
+) ->
+    %% The key is the one the key package brings, as for a commit from
+    %% outside: the signature shows that whoever asks holds it, and no more.
+    %% The key package is checked for what no commit could mend. Whether its
+    %% credential fits the members is for the commit, which may remove one.
+    #{suite := Suite, context := #{extensions := Extensions} = Context} = Group,
+    #{leaf_node := #{signature_key := PublicKey}} = KeyPackage,
+    maybe
+        ok ?= check(maps:get(new_member, Opts, false), unsupported),
+        ok ?= room(Group),
+        ok ?= check(fuin_suite:encoded(Suite, PublicKey), signature_key),
+        {ok, Signed} ?= fuin_framing:check_public(Suite, <<>>, PublicKey, Message, Context),
+        {ok, Rules} ?= rules(Extensions, maps:get(now, Opts, undefined)),
+        ok ?= fuin_key_package:check(Suite, KeyPackage, Rules),
+        {ok, Signed, Group}
+    else
+        {error, Reason} -> {error, Reason}
+    end;
 opened(_, {public_message, _}, _) ->
     {error, sender};
 opened(Group, {private_message, Message}, _) ->
@@ -913,18 +973,25 @@ taken(
     Group, #{content := #{sender := new_member_commit, content := {commit, Commit}}} = Signed, Opts
 ) ->
     admitted(Group, Signed, Commit, Opts);
+taken(
+    Group,
+    #{content := #{sender := {external, Index}, content := {proposal, Proposal}}} = Signed,
+    _
+) ->
+    waiting(Group, {external, Index}, Proposal, Signed);
+taken(
+    Group,
+    #{content := #{sender := new_member_proposal, content := {proposal, Proposal}}} = Signed,
+    _
+) ->
+    waiting(Group, new_member, Proposal, Signed);
 taken(Group, #{content := #{sender := {member, Sender}, content := Content}} = Signed, Opts) ->
     #{me := Me, staged := Staged} = Group,
     case Content of
         {application, Data} ->
             {ok, {application, Sender, Data}, Group};
         {proposal, Proposal} ->
-            maybe
-                {ok, Ref, Group1} ?= kept(Group, Sender, Proposal, Signed),
-                {ok, {proposal, Sender, Ref}, Group1}
-            else
-                {error, Reason} -> {error, Reason}
-            end;
+            waiting(Group, Sender, Proposal, Signed);
         {commit, _} when Sender =:= Me ->
             #{auth := #{confirmation_tag := Tag}} = Signed,
             case Staged of
@@ -938,6 +1005,14 @@ taken(Group, #{content := #{sender := {member, Sender}, content := Content}} = S
             end;
         {commit, Commit} ->
             advanced(Group, Sender, Signed, Commit, Opts)
+    end.
+
+-spec waiting(t(), proposer(), fuin_wire:proposal(), fuin_wire:authenticated_content()) ->
+    {ok, event(), t()} | {error, reason()}.
+waiting(Group, Sender, Proposal, Signed) ->
+    case kept(Group, Sender, Proposal, Signed) of
+        {ok, Ref, Group1} -> {ok, {proposal, Sender, Ref}, Group1};
+        {error, Reason} -> {error, Reason}
     end.
 
 %% A proposal waits under its reference, section 5.2, for a commit to name it.
@@ -1076,7 +1151,7 @@ bounded(#{limits := #{proposals := Limit}}, Proposals) ->
     end.
 
 -spec resolved([pending()], fuin_wire:u32(), [fuin_wire:proposal_or_ref()]) ->
-    {ok, [{fuin_wire:u32(), fuin_wire:proposal()}]} | {error, unknown_proposal}.
+    {ok, [{proposer(), fuin_wire:proposal()}]} | {error, unknown_proposal}.
 resolved(_, _, []) ->
     {ok, []};
 resolved(Pending, Committer, [Item | Rest]) ->
@@ -1116,7 +1191,10 @@ changed(Group, Committer, List, Now) ->
         tree := Tree,
         limits := #{leaves := MaxLeaves}
     } = Group,
-    Updates = [{Sender, Leaf} || {Sender, {update, Leaf}} <- List],
+    Updates = [{Sender, Leaf} || {Sender, {update, Leaf}} <- List, is_integer(Sender)],
+    %% No Update from outside is kept, so this is empty. It is held all the
+    %% same: one that got here would be left out of the commit without a word.
+    Strays = [Sender || {Sender, {update, _}} <- List, not is_integer(Sender)],
     Removes = [Leaf || {_, {remove, Leaf}} <- List],
     Adds = [KeyPackage || {_, {add, KeyPackage}} <- List],
     Ids = [Id || {_, {psk, Id}} <- List],
@@ -1129,7 +1207,8 @@ changed(Group, Committer, List, Now) ->
         ok ?=
             check(
                 not lists:member(Committer, Targets) andalso not repeated(Targets) andalso
-                    not repeated(Ids) andalso length(Replaced) =< 1 andalso Inits =:= [],
+                    not repeated(Ids) andalso length(Replaced) =< 1 andalso Inits =:= [] andalso
+                    Strays =:= [],
                 proposals
             ),
         Extensions =
@@ -1168,17 +1247,45 @@ repeated(Items) -> length(lists:usort(Items)) =/= length(Items).
     {ok, fuin_leaf_node:rules()} | {error, extensions}.
 rules(Extensions, Now) ->
     Types = [Type || {Type, _} <- Extensions],
-    case {Types -- [3, 5], [Data || {3, Data} <- Extensions]} of
-        {[], []} ->
+    case {Types -- [3, 5], [Data || {3, Data} <- Extensions], outsiders(Extensions)} of
+        {[], [], {ok, _}} ->
             {ok, #{required => #{extensions => [], proposals => [], credentials => []}, now => Now}};
-        {[], [Data]} ->
+        {[], [Data], {ok, _}} ->
             case fuin_decode:required_capabilities(Data) of
                 {ok, Required} -> {ok, #{required => Required, now => Now}};
                 {error, malformed} -> {error, extensions}
             end;
-        {_, _} ->
+        {_, _, _} ->
             {error, extensions}
     end.
+
+%% Those who may propose from outside, section 12.1.8.1, in the order the
+%% extension lists them.
+-spec outsiders([fuin_wire:extension()]) ->
+    {ok, [fuin_wire:external_sender()]} | {error, extensions}.
+outsiders(Extensions) ->
+    case [fuin_decode:external_senders(Data) || {5, Data} <- Extensions] of
+        [] ->
+            {ok, []};
+        [{ok, Senders}] ->
+            %% A credential that no leaf may hold is not listed either.
+            Held = [
+                none
+             || #{credential := Credential} <- Senders,
+                fuin_leaf_node:kind(Credential) =:= none
+            ],
+            case Held of
+                [] -> {ok, Senders};
+                _ -> {error, extensions}
+            end;
+        _ ->
+            {error, extensions}
+    end.
+
+-spec placed(non_neg_integer(), [T]) -> T | undefined.
+placed(_, []) -> undefined;
+placed(0, [First | _]) -> First;
+placed(Place, [_ | Rest]) -> placed(Place - 1, Rest).
 
 updated(_, _, _, Tree, []) ->
     {ok, Tree};
@@ -1420,9 +1527,11 @@ sendable(Group, Proposal, Now, Removed) ->
             ),
         case Proposal of
             {add, #{leaf_node := Leaf} = KeyPackage} ->
-                {ok, Rules} = rules(Extensions, Now),
-                case fuin_key_package:check(Suite, KeyPackage, Rules) of
-                    ok -> fuin_leaf_node:typed([Leaf | staying(Tree, Removed)]);
+                maybe
+                    {ok, Rules} ?= rules(Extensions, Now),
+                    ok ?= fuin_key_package:check(Suite, KeyPackage, Rules),
+                    fuin_leaf_node:typed([Leaf | staying(Tree, Removed)])
+                else
                     {error, Reason} -> {error, Reason}
                 end;
             {remove, Leaf} ->
@@ -1521,6 +1630,10 @@ wrapped(Group, #{wire_format := private_message} = Signed, Opts) ->
 -doc """
 Commits the proposals that wait and the ones given in `proposals`, section
 12.4.1.
+
+What waits from outside the group, from a sender the group lists or from
+someone who asked to be added, is committed like a member's unless `leave`
+names it.
 
 A proposal that waits and cannot be committed is left out, and its reference
 comes back in `dropped`: one that is not valid, one for a leaf or a key that
@@ -1760,7 +1873,9 @@ picked(Facts, [{_, Sender, Proposal} = Each | Rest], Seen) ->
 %% the credential type of every member once it is in, those that proposals
 %% picked before it brought among them.
 -spec counted(facts(), pending()) -> {ok, facts()} | error.
-counted(#{tree := Tree, census := Census} = Facts, {_, Sender, {update, Leaf}}) ->
+counted(#{tree := Tree, census := Census} = Facts, {_, Sender, {update, Leaf}}) when
+    is_integer(Sender)
+->
     case fuin_tree:member(Tree, Sender) of
         {ok, Old} ->
             recounted(
@@ -1795,7 +1910,7 @@ claims(_, _) ->
 -spec fits(facts(), pending()) -> boolean().
 fits(#{tree := Tree, me := Me}, {_, _, {remove, Leaf}}) ->
     Leaf =/= Me andalso fuin_tree:member(Tree, Leaf) =/= {error, no_member};
-fits(#{me := Me} = Facts, {_, Sender, {update, Leaf}}) when Sender =/= Me ->
+fits(#{me := Me} = Facts, {_, Sender, {update, Leaf}}) when is_integer(Sender), Sender =/= Me ->
     #{suite := Suite, group_id := GroupId, tree := Tree, rules := Rules} = Facts,
     #{signature_key := Signature, encryption_key := Encryption} = Leaf,
     fuin_tree:member(Tree, Sender) =/= {error, no_member} andalso
@@ -1988,15 +2103,32 @@ members(Group) ->
 
 -doc """
 The proposals that wait for a commit, the oldest first, each with the
-reference `handle/3` or `propose/3` gave and the leaf of who sent it. They
-are kept as they came: a commit made here leaves out those that do not hold,
+reference `handle/3` or `propose/3` gave and who sent it: a member by its
+leaf, `{external, Index}` or `new_member`, see `t:proposer/0`. They are kept as they came: a commit made here leaves out those that do not hold,
 and those the caller names in `leave`.
 """.
--spec proposals(t()) -> [{Ref :: binary(), Sender :: fuin_wire:u32(), fuin_wire:proposal()}].
+-spec proposals(t()) -> [{Ref :: binary(), Sender :: proposer(), fuin_wire:proposal()}].
 proposals(Group) ->
     try
         #{pending := Pending} = Group,
         Pending
+    catch
+        error:_ -> error(badarg)
+    end.
+
+-doc """
+Those who are not members and may still propose to the group, as its
+`external_senders` extension lists them. The place in the list, counted from
+0, is what `{external, Index}` names. Whether each is who its credential says
+is for the caller to check, when it joins and after a commit that changed the
+list.
+""".
+-spec external_senders(t()) -> [fuin_wire:external_sender()].
+external_senders(Group) ->
+    try
+        #{context := #{extensions := Extensions}} = Group,
+        {ok, Senders} = outsiders(Extensions),
+        Senders
     catch
         error:_ -> error(badarg)
     end.

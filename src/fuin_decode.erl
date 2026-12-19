@@ -38,7 +38,9 @@ the size of the input.
     group_secrets/1,
     ratchet_tree/1,
     ratchet_tree/2,
-    required_capabilities/1
+    required_capabilities/1,
+    external_senders/1,
+    external_sender/1
 ]).
 
 -export_type([whole/1]).
@@ -147,6 +149,25 @@ required_capabilities(Bin0) ->
         {ok, Proposals, Bin2} ?= numbers(16, Bin1),
         {ok, Credentials, <<>>} ?= numbers(16, Bin2),
         {ok, #{extensions => Extensions, proposals => Proposals, credentials => Credentials}}
+    else
+        _ -> {error, malformed}
+    end.
+
+-doc "The data of an external_senders extension.".
+-spec external_senders(binary()) -> whole([fuin_wire:external_sender()]).
+external_senders(Bin) ->
+    whole(many(fun listed/1, Bin)).
+
+-doc "One entry of an external_senders extension.".
+-spec external_sender(binary()) -> whole(fuin_wire:external_sender()).
+external_sender(Bin) ->
+    whole(listed(Bin)).
+
+listed(Bin0) ->
+    maybe
+        {ok, Key, Bin1} ?= vec(Bin0),
+        {ok, Credential, Rest} ?= credential(Bin1),
+        {ok, #{signature_key => Key, credential => Credential}, Rest}
     else
         _ -> {error, malformed}
     end.

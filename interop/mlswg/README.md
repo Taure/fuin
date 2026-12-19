@@ -46,6 +46,15 @@ The scenario files:
   into a group of four, and again in place of the leaf one had. fuin takes
   such a commit only when its caller says so, and this client always does,
   for whichever leaf the commit replaces.
+- `external_proposals`: proposals from outside the group. A member lists an
+  external signer, who then proposes an Add, a Remove, an external PSK, a
+  resumption PSK and new extensions, one of them twice over with two signers
+  listed, and someone asks to be added with a proposal they signed
+  themselves. fuin is the member, the signer and the one who asks in turn.
+  It takes one who asks only when its caller says so, and this client always
+  does. Its signer reads the group, the epoch and its own place in the list
+  from a GroupInfo it does not check. `external_reinit` is not run: it ends
+  in a ReInit, and `scenarios.escript` names it.
 - `together`: our own. Add, Remove, Update, GroupContextExtensions and two
   external PSKs in one commit, then a message from the member who joined.
 - `refused`: `all_together_alice_proposes` and `all_together_bob_proposes`
@@ -73,9 +82,9 @@ how many have both clients.
 
 ## What does not
 
-- `branch`, `external_proposals` and `reinit` need ReInit, branching or
-  proposals from outside the group. fuin refuses those and the client answers
-  them as unimplemented.
+- `branch` and `reinit` need branching or ReInit, and so does
+  `external_reinit` of `external_proposals`. fuin refuses those and the
+  client answers them as unimplemented.
 
 ## What it does not show
 
