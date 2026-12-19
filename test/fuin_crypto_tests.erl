@@ -96,6 +96,17 @@ encrypt_with_label(V) ->
         {ok, Plaintext},
         fuin_crypto:decrypt_with_label(Suite, Private, Label, Context, Enc, Sealed)
     ),
+    {ok, Enc2, Sealed2} =
+        fuin_crypto:encrypt_to(
+            Suite,
+            fuin_vectors:hex(T, ~"pub"),
+            fuin_crypto:encryption_context(Suite, Label, Context),
+            Plaintext
+        ),
+    ?assertEqual(
+        {ok, Plaintext},
+        fuin_crypto:decrypt_with_label(Suite, Private, Label, Context, Enc2, Sealed2)
+    ),
     ?assertEqual(
         {error, decrypt},
         fuin_crypto:decrypt_with_label(

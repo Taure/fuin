@@ -142,7 +142,8 @@ them refuses as too large, the others move on with.
 
 A key package is public, so anyone can make a Welcome for it, and checking
 the tree of a Welcome costs time in step with its size. Set `max_leaves` to
-what the application expects of a group.
+what the application expects of a group. [What a group costs](costs.md) has
+the numbers.
 
 ## What comes off the wire
 

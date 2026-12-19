@@ -117,6 +117,49 @@ round_trip(Suite) ->
     ?assertEqual({ok, ~"plaintext"}, fuin_hpke:open(Suite, Enc, Private, ~"info", ~"aad", Sealed)),
     ?assertEqual({error, decrypt}, fuin_hpke:open(Suite, Other, Private, ~"info", ~"aad", Sealed)).
 
+%% The context of an info, made once, seals to many as `seal/5` does to one.
+context_test_() ->
+    [{integer_to_list(Id), ?_test(context(suite(Id)))} || Id <- lists:seq(1, 7)].
+
+context(Suite) ->
+    Context = fuin_hpke:context(Suite, ~"info"),
+    ?assertEqual(Context, fuin_hpke:context(Suite, ~"info")),
+    ?assertNotEqual(Context, fuin_hpke:context(Suite, ~"other")),
+    [
+        begin
+            {Public, Private} = fuin_hpke:derive_key_pair(Suite, crypto:strong_rand_bytes(66)),
+            {ok, Enc, Sealed} = fuin_hpke:seal_to(Suite, Public, Context, ~"aad", ~"plaintext"),
+            ?assertEqual(
+                {ok, ~"plaintext"}, fuin_hpke:open(Suite, Enc, Private, ~"info", ~"aad", Sealed)
+            ),
+            ?assertEqual(
+                {error, decrypt}, fuin_hpke:open(Suite, Enc, Private, ~"other", ~"aad", Sealed)
+            ),
+            ?assertEqual(
+                {error, invalid_key}, fuin_hpke:seal_to(Suite, <<>>, Context, ~"aad", ~"plaintext")
+            )
+        end
+     || _ <- [1, 2, 3]
+    ],
+    %% What is not a context of this suite is refused before the key is
+    %% looked at, so a bad key does not get to answer first.
+    {Public, _} = fuin_hpke:derive_key_pair(Suite, crypto:strong_rand_bytes(66)),
+    #{id := Id} = Suite,
+    Other = fuin_hpke:context(suite(Id rem 7 + 1), ~"info"),
+    [
+        ?assertError(badarg, apply(fuin_hpke, seal_to, [Suite, Key, Not, ~"aad", ~"plaintext"]))
+     || Key <- [Public, <<>>],
+        Not <- [
+            ~"info",
+            {context, ~"info"},
+            {context, Id, info},
+            {context, info},
+            {info, ~"info"},
+            Other,
+            undefined
+        ]
+    ].
+
 derived_size_test_() ->
     [
         ?_assertEqual(

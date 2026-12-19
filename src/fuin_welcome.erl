@@ -52,10 +52,13 @@ seal(Suite, GroupInfo, Joiner, PskSecret, Psks, Members) ->
         #{id := Id} = Suite,
         {Key, Nonce} = keys(Suite, Joiner, PskSecret),
         Encrypted = fuin_suite:seal(Suite, Key, Nonce, <<>>, fuin_encode:group_info(GroupInfo)),
+        %% The encrypted GroupInfo is the context of every one of these, and
+        %% it holds the tree: hashed here once, not once for each member.
+        Context = fuin_crypto:encryption_context(Suite, ~"Welcome", Encrypted),
         #{
             cipher_suite => Id,
             secrets => [
-                sealed(Suite, Encrypted, KeyPackage, #{
+                sealed(Suite, Context, KeyPackage, #{
                     joiner_secret => Joiner, path_secret => PathSecret, psks => Psks
                 })
              || {KeyPackage, PathSecret} <- Members
@@ -66,9 +69,9 @@ seal(Suite, GroupInfo, Joiner, PskSecret, Psks, Members) ->
         error:_ -> error(badarg)
     end.
 
-sealed(Suite, Encrypted, #{init_key := InitKey} = KeyPackage, Secrets) ->
-    {ok, KemOutput, Ciphertext} = fuin_crypto:encrypt_with_label(
-        Suite, InitKey, ~"Welcome", Encrypted, fuin_encode:group_secrets(Secrets)
+sealed(Suite, Context, #{init_key := InitKey} = KeyPackage, Secrets) ->
+    {ok, KemOutput, Ciphertext} = fuin_crypto:encrypt_to(
+        Suite, InitKey, Context, fuin_encode:group_secrets(Secrets)
     ),
     #{
         new_member => fuin_key_package:ref(Suite, KeyPackage),
