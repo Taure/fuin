@@ -8,9 +8,19 @@ checked before it is used: a public key of the wrong size or form is refused,
 and so is an all-zero shared secret (RFC 9180 section 7.1.4).
 """.
 
--export([derive_key_pair/2, public/2, valid/2, seal/5, open/6, export_to/5, export_from/6]).
+-export([
+    derive_key_pair/2,
+    public/2,
+    valid/2,
+    context/2,
+    seal/5,
+    seal_to/5,
+    open/6,
+    export_to/5,
+    export_from/6
+]).
 
--export_type([key_pair/0]).
+-export_type([key_pair/0, context/0]).
 
 -define(P25519, ((1 bsl 255) - 19)).
 -define(P448, ((1 bsl 448) - (1 bsl 224) - 1)).
@@ -20,6 +30,12 @@ and so is an all-zero shared secret (RFC 9180 section 7.1.4).
 ).
 
 -type key_pair() :: {Public :: binary(), Private :: binary()}.
+
+-doc """
+The part of the key schedule that the info alone decides: `context/2` makes
+it, `seal_to/5` takes it. It holds nothing secret.
+""".
+-opaque context() :: {context, binary()}.
 
 -doc """
 DeriveKeyPair of RFC 9180 section 7.1.3 for the KEM of the suite. The same
@@ -117,12 +133,39 @@ Single-shot encryption to a public key in base mode, RFC 9180 section 6.1.
 -spec seal(fuin_suite:t(), binary(), binary(), binary(), binary()) ->
     {ok, Enc :: binary(), Ciphertext :: binary()} | {error, invalid_key}.
 seal(Suite, Recipient, Info, Aad, Plaintext) ->
+    seal_to(Suite, Recipient, context(Suite, Info), Aad, Plaintext).
+
+-doc """
+The key schedule context of RFC 9180 section 5.1 for an info, in base mode.
+The info is hashed into it, so for one info and many recipients it is made
+once and given to `seal_to/5`.
+""".
+-spec context(fuin_suite:t(), Info :: binary()) -> context().
+context(Suite, Info) ->
+    #{hash := Hash} = Suite,
+    Id = id(Suite),
+    PskIdHash = labeled_extract(Hash, Id, <<>>, ~"psk_id_hash", <<>>),
+    InfoHash = labeled_extract(Hash, Id, <<>>, ~"info_hash", Info),
+    {context, <<0, PskIdHash/binary, InfoHash/binary>>}.
+
+-doc """
+`seal/5` with the context of its info made before. Fails with `badarg` for
+anything that `context/2` did not make.
+""".
+-spec seal_to(fuin_suite:t(), binary(), context(), binary(), binary()) ->
+    {ok, Enc :: binary(), Ciphertext :: binary()} | {error, invalid_key}.
+seal_to(Suite, Recipient, Made, Aad, Plaintext) ->
+    Context =
+        case Made of
+            {context, Bytes} when is_binary(Bytes) -> Bytes;
+            _ -> error(badarg)
+        end,
     Kem = kem(Suite),
     {Enc, Ephemeral} = generate(Kem),
     maybe
         {ok, Dh} ?= dh(Kem, Recipient, Ephemeral),
         Shared = shared(Kem, Dh, <<Enc/binary, Recipient/binary>>),
-        {Key, Nonce} = schedule(Suite, Shared, Info),
+        {Key, Nonce} = schedule(Suite, Shared, Context),
         {ok, Enc, fuin_suite:seal(Suite, Key, Nonce, Aad, Plaintext)}
     end.
 
@@ -135,7 +178,8 @@ open(Suite, Enc, Private, Info, Aad, Ciphertext) ->
     maybe
         {ok, Dh} ?= dh(Kem, Enc, Private),
         Shared = shared(Kem, Dh, <<Enc/binary, Public/binary>>),
-        {Key, Nonce} = schedule(Suite, Shared, Info),
+        {context, Context} = context(Suite, Info),
+        {Key, Nonce} = schedule(Suite, Shared, Context),
         fuin_suite:open(Suite, Key, Nonce, Aad, Ciphertext)
     end.
 
@@ -208,24 +252,25 @@ shared(Kem, Dh, Context) ->
     Prk = labeled_extract(Hash, Suite, <<>>, ~"eae_prk", Dh),
     labeled_expand(Hash, Suite, Prk, ~"shared_secret", Context, fuin_hkdf:nh(Hash)).
 
-schedule(Suite, Shared, Info) ->
-    {Hash, Id, Secret, Context} = scheduled(Suite, Shared, Info),
+schedule(Suite, Shared, Context) ->
+    {Hash, Id, Secret} = scheduled(Suite, Shared),
     Key = labeled_expand(Hash, Id, Secret, ~"key", Context, fuin_suite:nk(Suite)),
     Nonce = labeled_expand(Hash, Id, Secret, ~"base_nonce", Context, fuin_suite:nn(Suite)),
     {Key, Nonce}.
 
 exported(Suite, Shared, Info, Exported, Length) ->
-    {Hash, Id, Secret, Context} = scheduled(Suite, Shared, Info),
+    {Hash, Id, Secret} = scheduled(Suite, Shared),
+    {context, Context} = context(Suite, Info),
     Exporter = labeled_expand(Hash, Id, Secret, ~"exp", Context, fuin_hkdf:nh(Hash)),
     labeled_expand(Hash, Id, Exporter, ~"sec", Exported, Length).
 
-scheduled(Suite, Shared, Info) ->
-    #{kem := Kem, hash := Hash, aead := Aead} = Suite,
-    Id = <<"HPKE", (kem_id(Kem)):16, (kdf_id(Hash)):16, (aead_id(Aead)):16>>,
-    PskIdHash = labeled_extract(Hash, Id, <<>>, ~"psk_id_hash", <<>>),
-    InfoHash = labeled_extract(Hash, Id, <<>>, ~"info_hash", Info),
-    Context = <<0, PskIdHash/binary, InfoHash/binary>>,
-    {Hash, Id, labeled_extract(Hash, Id, Shared, ~"secret", <<>>), Context}.
+scheduled(Suite, Shared) ->
+    #{hash := Hash} = Suite,
+    Id = id(Suite),
+    {Hash, Id, labeled_extract(Hash, Id, Shared, ~"secret", <<>>)}.
+
+id(#{kem := Kem, hash := Hash, aead := Aead}) ->
+    <<"HPKE", (kem_id(Kem)):16, (kdf_id(Hash)):16, (aead_id(Aead)):16>>.
 
 private(Kem, Prk) when Kem =:= x25519; Kem =:= x448 ->
     labeled_expand(kem_hash(Kem), kem_suite(Kem), Prk, ~"sk", <<>>, nsk(Kem));
