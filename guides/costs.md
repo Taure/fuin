@@ -17,9 +17,10 @@ Every group measured here had all its members added by one commit. That is
 the worst a tree gets. A commit with a path gives a new secret to each node
 from the committer's leaf to the root, encrypted to the nodes beside that
 path. A node that has no key yet stands for all the leaves below it, so in a
-tree where no parent has a key the first commit encrypts to half the group,
-one by one. Each commit with a path fills the nodes on its own path, and the
-cost falls toward the logarithm of the size as members commit.
+tree where no parent has a key the first commit encrypts to every other
+member, one by one, and the next, from the other side of the tree, to about
+half. Each commit with a path fills the nodes on its own path, and the cost
+falls toward the logarithm of the size as members commit.
 
 A group that grows a few members at a time never looks like this.
 
@@ -29,16 +30,16 @@ X25519, Ed25519, AES-128-GCM, SHA-256.
 
 | Call | 128 | 1,024 | 8,192 | 65,536 |
 |---|---|---|---|---|
-| Commit that adds everyone | 78 ms | 0.73 s | 18 s | 675 s |
-| Join from the Welcome | 16 ms | 0.12 s | 0.94 s | 7.4 s |
-| First commit with a path | 12 ms | 0.13 s | 1.1 s | 12.7 s |
-| Handle that commit | 1.4 ms | 10 ms | 0.17 s | 1.6 s |
-| Second commit with a path | | 74 ms | 0.70 s | 6.6 s |
-| Commit that removes one | | 91 ms | 0.63 s | 6.8 s |
-| GroupInfo | | 2.8 ms | 43 ms | 0.36 s |
-| Enter from a GroupInfo | 26 ms | 0.17 s | 1.6 s | 12.3 s |
-| Seal a message | 0.1 ms | 0.2 ms | 0.2 ms | 0.2 ms |
-| Open a message | 0.1 ms | 0.3 ms | 0.2 ms | 0.2 ms |
+| Commit that adds everyone | 61 ms | 0.49 s | 4.1 s | 35 s |
+| Join from the Welcome | 9.8 ms | 80 ms | 0.63 s | 5.5 s |
+| First commit with a path | 12 ms | 93 ms | 0.81 s | 7.1 s |
+| Handle that commit | 1.3 ms | 7.4 ms | 0.11 s | 1.2 s |
+| Second commit with a path | 6.5 ms | 48 ms | 0.43 s | 5.0 s |
+| Commit that removes one | 6.2 ms | 49 ms | 0.44 s | 4.1 s |
+| GroupInfo | 0.3 ms | 2.1 ms | 20 ms | 0.22 s |
+| Enter from a GroupInfo | 15 ms | 0.12 s | 1.0 s | 9.4 s |
+| Seal a message | 0.1 ms | 0.2 ms | 0.3 ms | 0.3 ms |
+| Open a message | 0.1 ms | 0.1 ms | 0.2 ms | 0.2 ms |
 
 A message costs the same in a group of any size. Everything that reads a
 whole tree, a join and an entry, checks the signature of every leaf and
@@ -49,9 +50,9 @@ grows in step with the group.
 | Key package | 269 | 269 | 269 | 269 |
 | Welcome for everyone | 41,648 | 330,389 | 2,645,857 | 21,223,710 |
 | First commit with a path | 11,011 | 84,596 | 672,483 | 5,374,802 |
-| Second commit with a path | | 42,695 | 336,694 | 2,687,910 |
-| GroupInfo with the tree | | 175,298 | 1,401,434 | 11,263,203 |
-| The group, as `term_to_binary/1` | 49,401 | 384,078 | 3,065,333 | 24,567,949 |
+| Second commit with a path | 5,847 | 42,695 | 336,694 | 2,687,910 |
+| GroupInfo with the tree | 22,545 | 175,298 | 1,401,434 | 11,263,203 |
+| The group, as `term_to_binary/1` | 49,404 | 384,078 | 3,065,333 | 24,567,949 |
 | A message of five bytes | 139 | 139 | 139 | 139 |
 
 A member keeps about 375 bytes for each leaf on this suite. The Welcome
@@ -62,15 +63,11 @@ that hands it over by itself: see
 
 ## Adding many at once
 
-The commit that adds everyone does not grow in step with the group: eight
-times the members take about 25 times as long at 8,192 and 37 times as long
-at 65,536. The secrets of the Welcome are encrypted to each new member by
-itself, and each time the whole encrypted GroupInfo, tree and all, is hashed
-again as the context of that encryption. At 65,536 members that is 21 MB
-hashed 65,535 times.
-
-Until that is done once for all of them, add members in commits of a few
-hundred. Adding 1,023 takes under a second.
+The commit that adds everyone grows in step with the group: eight times the
+members take a little over eight times as long. The work is done for each new
+member by itself. The signatures of its key package are checked, and the
+secrets of the Welcome are encrypted to it. Adding 65,535 in one commit takes
+about half a minute.
 
 ## The other suites
 
@@ -78,25 +75,31 @@ At 1,024 and 8,192 members.
 
 | Call | Suite 2, 1,024 | Suite 2, 8,192 | Suite 7, 1,024 | Suite 7, 8,192 |
 |---|---|---|---|---|
-| Commit that adds everyone | 0.96 s | 21 s | 4.2 s | 66 s |
-| Join from the Welcome | 96 ms | 0.61 s | 0.47 s | 4.1 s |
-| First commit with a path | 0.13 s | 0.92 s | 1.0 s | 10 s |
-| Handle that commit | 21 ms | 0.11 s | 15 ms | 0.37 s |
-| Enter from a GroupInfo | 0.13 s | 1.2 s | 0.94 s | 9.9 s |
-| Seal a message | 0.2 ms | 0.1 ms | 0.6 ms | 0.7 ms |
-| Welcome for everyone, bytes | 442,327 | 3,539,169 | 623,011 | 4,981,660 |
-| The group, bytes | 459,159 | 3,663,737 | 558,164 | 4,451,107 |
+| Commit that adds everyone | 0.48 s | 4.6 s | 3.7 s | 30 s |
+| Join from the Welcome | 68 ms | 0.63 s | 0.46 s | 3.6 s |
+| First commit with a path | 0.10 s | 0.86 s | 1.0 s | 8.0 s |
+| Handle that commit | 11 ms | 0.12 s | 13 ms | 0.12 s |
+| Enter from a GroupInfo | 0.11 s | 1.0 s | 0.97 s | 7.5 s |
+| Seal a message | 0.2 ms | 0.3 ms | 0.6 ms | 0.7 ms |
+| Welcome for everyone, bytes | 442,303 | 3,539,152 | 623,017 | 4,981,481 |
+| The group, bytes | 459,135 | 3,663,720 | 558,169 | 4,450,930 |
 
 Suite 2 is P-256 and costs about what suite 1 does. Suite 7 is P-384, where
-every signature and every key agreement costs five to ten times as much.
+a signature or a key agreement costs five to ten times as much. The calls
+that sign or encrypt for every member cost six to eleven times what they do
+on suite 1. Handling a commit, which does neither for every member, costs
+at most twice as much.
 
 ## What to take from it
 
 - Set `max_leaves` to what the application expects of a group: see
   [The caller's part](the-callers-part.md#limits). What a stranger can make
   a member do with a Welcome or a GroupInfo is checking a tree of that size.
-- A member that has been away a while pays for it once: the first commit
-  after many Adds is the expensive one.
+  It is 65,536 unless set, and by the tables above a Welcome of that size
+  costs the one who gets it some five seconds on suite 1.
+- After a commit that adds many, the next commits with a path are the
+  expensive ones: the first encrypts to every member, the next to about
+  half, and the cost falls as members on different branches commit.
 - Storing a group after every call writes all of it. At thousands of members
   that is megabytes a message, unless the caller stores less often or stores
   what changed.

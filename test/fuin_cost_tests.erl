@@ -8,8 +8,8 @@ to every leaf.
 `FUIN_COST_LEAVES` and `FUIN_COST_SUITES` are lists with commas, such as
 `128,1024` and `1,2`. With `FUIN_COST_LEAVES` set the run prints a line for
 each measure. Without it a group of eight runs on suite 1 and nothing is
-printed, so that this still works. The numbers in `guides/costs.md` are from
-here.
+printed, so that `rebar3 eunit` stays quick. The numbers in `guides/costs.md`
+are from here.
 """.
 
 -include_lib("eunit/include/eunit.hrl").
@@ -27,16 +27,19 @@ numbers(Name, Default) ->
         false ->
             Default;
         Value ->
-            [binary_to_integer(Each) || Each <- binary:split(list_to_binary(Value), ~",", [global])]
+            Plain = binary:replace(list_to_binary(Value), ~" ", <<>>, [global]),
+            [binary_to_integer(Each) || Each <- binary:split(Plain, ~",", [global])]
     end.
 
 cost(Id, Leaves) ->
+    true = Leaves >= 3,
     {ok, Suite} = fuin_suite:find(Id),
-    Limits = #{max_leaves => Leaves, max_proposals => Leaves + 1},
+    %% The limit is on the leaves of the tree, which come in powers of two.
+    Limits = #{max_leaves => 2 * Leaves, max_proposals => Leaves + 1},
     Start = erlang:monotonic_time(microsecond),
     Members = members(Suite, Leaves),
     Made = erlang:monotonic_time(microsecond) - Start,
-    [{KeyPackage, Private} | [{Second, SecondPrivate} | _] = Others] = Members,
+    [{KeyPackage, Private} | Others] = Members,
     {Last, LastPrivate} = last(Members),
     told(
         Id,
@@ -58,32 +61,32 @@ cost(Id, Leaves) ->
         fuin_group:join(Sealed, Last, LastPrivate, Limits)
     end),
     told(Id, Leaves, "join", Joined, stored(B1)),
-    {ok, C1} = fuin_group:join(Sealed, Second, SecondPrivate, Limits),
     {Sent, {ok, Message, A2}} = timed(fun() -> fuin_group:seal(A1, ~"hello", #{}) end),
     told(Id, Leaves, "seal", Sent, sized(Message)),
     {Opened, {ok, {application, 0, ~"hello"}, B2}} = timed(fun() ->
         fuin_group:handle(B1, wire(Message), #{})
     end),
-    told(Id, Leaves, "open", Opened, 0),
+    told(Id, Leaves, "open", Opened),
     {Pathed, {ok, #{commit := Commit}, Staged2}} = timed(fun() -> fuin_group:commit(A2, #{}) end),
     told(Id, Leaves, "commit with a path, first", Pathed, sized(Commit)),
     {ok, A3} = fuin_group:merge(Staged2),
     {Taken, {ok, {commit, 0}, B3}} = timed(fun() -> fuin_group:handle(B2, wire(Commit), #{}) end),
-    told(Id, Leaves, "take it", Taken, stored(B3)),
-    {ok, {commit, 0}, C3} = fuin_group:handle(C1, wire(Commit), #{}),
+    told(Id, Leaves, "take the first", Taken, stored(B3)),
     {Again, {ok, #{commit := Commit2}, Staged3}} = timed(fun() -> fuin_group:commit(B3, #{}) end),
     told(Id, Leaves, "commit with a path, second", Again, sized(Commit2)),
     {ok, B4} = fuin_group:merge(Staged3),
-    {Taken2, {ok, {commit, _}, A4}} = timed(fun() -> fuin_group:handle(A3, wire(Commit2), #{}) end),
-    told(Id, Leaves, "take it", Taken2, stored(A4)),
-    {ok, {commit, _}, _} = fuin_group:handle(C3, wire(Commit2), #{}),
+    Sender = Leaves - 1,
+    {Taken2, {ok, {commit, Sender}, A4}} = timed(fun() ->
+        fuin_group:handle(A3, wire(Commit2), #{})
+    end),
+    told(Id, Leaves, "take the second", Taken2, stored(A4)),
     {Removed, {ok, #{commit := Commit3}, Staged4}} = timed(fun() ->
         fuin_group:commit(A4, #{proposals => [{remove, 1}], path => true})
     end),
     told(Id, Leaves, "commit that removes one", Removed, sized(Commit3)),
     {ok, A5} = fuin_group:merge(Staged4),
     {Taken3, {ok, {commit, 0}, _}} = timed(fun() -> fuin_group:handle(B4, wire(Commit3), #{}) end),
-    told(Id, Leaves, "take it", Taken3, 0),
+    told(Id, Leaves, "take the removal", Taken3),
     {Told, Info} = timed(fun() -> fuin_group:group_info(A5, #{}) end),
     told(Id, Leaves, "GroupInfo", Told, sized(Info)),
     {group_info, Signed} = wire(Info),
@@ -91,7 +94,7 @@ cost(Id, Leaves) ->
     {Entered, {ok, _, _}} = timed(fun() ->
         fuin_group:enter(Signed, Other, OthersPrivate, Limits)
     end),
-    told(Id, Leaves, "enter", Entered, 0).
+    told(Id, Leaves, "enter", Entered).
 
 -spec members(fuin_suite:t(), pos_integer()) ->
     [{fuin_wire:key_package(), fuin_key_package:private()}].
@@ -125,12 +128,14 @@ sized(Message) ->
 stored(Group) ->
     byte_size(term_to_binary(Group)).
 
+told(Id, Leaves, What, Micros) ->
+    printed("cost ~b ~b ~s | ~.1f ms~n", [Id, Leaves, What, Micros / 1000]).
+
 told(Id, Leaves, What, Micros, Bytes) ->
+    printed("cost ~b ~b ~s | ~.1f ms | ~b bytes~n", [Id, Leaves, What, Micros / 1000, Bytes]).
+
+printed(Format, Values) ->
     case os:getenv("FUIN_COST_LEAVES") of
-        false ->
-            ok;
-        _ ->
-            io:format(user, "cost ~b ~b ~s | ~.1f ms | ~b bytes~n", [
-                Id, Leaves, What, Micros / 1000, Bytes
-            ])
+        false -> ok;
+        _ -> io:format(user, Format, Values)
     end.
