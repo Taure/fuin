@@ -3211,6 +3211,38 @@ unfit_test() ->
     ?assertMatch({ok, _, _}, fuin_group:handle(A, Late, #{new_member => true})).
 
 %% What comes from outside waits with the rest, up to the limit of the
+%% A sender is found by its place in the list, and a place past the end is
+%% no sender.
+place_test() ->
+    {ok, Suite} = fuin_suite:find(1),
+    Keys = [fuin_suite:key_pair(Suite) || _ <- [1, 2, 3]],
+    Senders = [#{signature_key => Public, credential => {basic, ~"ds"}} || {Public, _} <- Keys],
+    {KeyPackage, Private} = member(Suite, ~"a"),
+    {ok, A} = fuin_group:create(Suite, ~"group", KeyPackage, Private, #{
+        extensions => [{5, fuin_encode:external_senders(Senders)}]
+    }),
+    [{_, First}, {_, Second}, {_, Third}] = Keys,
+    [
+        ?assertMatch(
+            {Index, {ok, {proposal, {external, Index}, _}, _}},
+            {Index,
+                fuin_group:handle(
+                    A, wire(fuin_outside:propose(Suite, Key, ~"group", 0, Index, {remove, 0})), #{}
+                )}
+        )
+     || {Index, Key} <- [{0, First}, {1, Second}, {2, Third}]
+    ],
+    [
+        ?assertEqual(
+            {Index, {error, Reason}},
+            {Index,
+                fuin_group:handle(
+                    A, wire(fuin_outside:propose(Suite, Key, ~"group", 0, Index, {remove, 0})), #{}
+                )}
+        )
+     || {Index, Key, Reason} <- [{3, Third, sender}, {1, Third, signature}, {2, First, signature}]
+    ].
+
 %% group, and the same message again is the same proposal.
 limit_test() ->
     {ok, Suite} = fuin_suite:find(1),
