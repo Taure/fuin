@@ -1,12 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE'
-      - '.gitignore'
   pull_request:
     paths-ignore:
       - '**.md'
@@ -42,20 +36,3 @@ jobs:
       enable-sbom-scan: true
       enable-dependency-submission: true
       enable-summary: true
-
-  release:
-    needs: ci
-    if: ${{ github.event_name == 'push' }}
-    uses: Taure/erlang-ci/.github/workflows/release.yml@v2.4.2
-    permissions:
-      contents: write
-
-  hex-publish:
-    needs: release
-    if: needs.release.outputs.released == 'true'
-    uses: Taure/erlang-ci/.github/workflows/hex-publish.yml@v2.4.2
-    permissions:
-      contents: read
-      id-token: write
-    with:
-      tag: ${{ needs.release.outputs.tag }}

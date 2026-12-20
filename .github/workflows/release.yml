@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: Taure/erlang-ci/.github/workflows/ci.yml@v2.4.2
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      version-file: '.tool-versions'
+      otp-matrix: '["28", "29"]'
+      pre-test-command: 'scripts/vectors.sh'
+      enable-ex-doc: true
+      enable-mutate: true
+      mutate-diff: true
+      mutate-min-score: '80'
+      enable-audit: false
+      enable-coverage: true
+      enable-elp-lint: true
+      enable-elp-eqwalize: true
+      enable-sbom: true
+      enable-sbom-scan: true
+      enable-dependency-submission: true
+      enable-summary: true
+
+  release:
+    needs: ci
+    uses: Taure/erlang-ci/.github/workflows/release.yml@v2.4.2
+    permissions:
+      contents: write
+
+  hex-publish:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    uses: Taure/erlang-ci/.github/workflows/hex-publish.yml@v2.4.2
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      tag: ${{ needs.release.outputs.tag }}
