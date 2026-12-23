@@ -2,10 +2,6 @@ name: CI
 
 on:
   pull_request:
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE'
-      - '.gitignore'
   schedule:
     - cron: '41 5 * * 1'
   workflow_dispatch:
@@ -16,13 +12,13 @@ concurrency:
 
 jobs:
   ci:
-    uses: Taure/erlang-ci/.github/workflows/ci.yml@v2.12.1
+    uses: Taure/erlang-ci/.github/workflows/ci.yml@v2.13.1
     permissions:
       contents: write
       pull-requests: write
     with:
       version-file: '.tool-versions'
-      otp-matrix: '["28", "29"]'
+      otp-matrix: '["28", "29.2.1"]'
       pre-test-command: 'scripts/vectors.sh'
       enable-ex-doc: true
       enable-mutate: true
