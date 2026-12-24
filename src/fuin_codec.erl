@@ -19,6 +19,7 @@ stays alive with it.
 
 -export_type([malformed/0]).
 
+-doc "What a decoder here returns for bytes it cannot read.".
 -type malformed() :: {error, malformed}.
 
 -doc "Fails for a length that does not fit in 30 bits.".

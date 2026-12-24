@@ -27,6 +27,10 @@ a message checks it with `in_tree/2` first.
 
 -export_type([index/0]).
 
+-doc """
+The index of a node in the array form of a tree: leaves at even indices,
+parents at odd ones.
+""".
 -type index() :: non_neg_integer().
 
 -define(FULL(Leaves),

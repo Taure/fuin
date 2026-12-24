@@ -24,8 +24,14 @@ context only once the confirmed transcript hash is the new one.
 
 -export_type([keys/0, sent/0, received/0]).
 
+-doc "The private keys a member holds, by node index. A secret, see ADR 0002.".
 -type keys() :: #{fuin_tree_math:index() => binary()}.
 
+-doc """
+What `encap/8` gives the committer: the update path to send, the tree and keys
+with it merged, the commit secret, the provisional group context with its new
+tree hash, and the path secrets for the Welcome.
+""".
 -type sent() :: #{
     path := fuin_wire:update_path(),
     tree := fuin_tree:t(),
@@ -35,6 +41,11 @@ context only once the confirmed transcript hash is the new one.
     path_secrets := [{fuin_tree_math:index(), binary()}]
 }.
 
+-doc """
+What `decap/8` gives a member that takes an update path: the tree and keys
+with it merged, the commit secret and the provisional group context with its
+new tree hash.
+""".
 -type received() :: #{
     tree := fuin_tree:t(),
     keys := keys(),

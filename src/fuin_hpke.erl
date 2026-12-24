@@ -29,6 +29,7 @@ and so is an all-zero shared secret (RFC 9180 section 7.1.4).
     39382357235489614581723060781553021112529911719440698176882885853963445705823
 ).
 
+-doc "A public key and its private key. The private key is a secret, see ADR 0002.".
 -type key_pair() :: {Public :: binary(), Private :: binary()}.
 
 -doc """

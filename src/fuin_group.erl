@@ -103,6 +103,10 @@ and a nonce twice.
 
 -type limits() :: #{leaves := pos_integer(), proposals := pos_integer(), epochs := pos_integer()}.
 
+-doc """
+A member's view of a group. A secret, see ADR 0002. Every function that
+changes it gives back the one to go on with.
+""".
 -opaque t() :: #{
     suite := fuin_suite:t(),
     context := fuin_wire:group_context(),

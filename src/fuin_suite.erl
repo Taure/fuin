@@ -27,10 +27,15 @@ error through, because both would put the key in the stack trace.
 
 -export_type([t/0, kem/0, hash/0, aead/0, sig/0]).
 
+-doc "The KEM of a suite, named by its curve.".
 -type kem() :: x25519 | x448 | p256 | p384 | p521.
+-doc "The hash of a suite, which its KDF and MAC are built on.".
 -type hash() :: fuin_hkdf:hash().
+-doc "The AEAD of a suite.".
 -type aead() :: aes_128_gcm | aes_256_gcm | chacha20_poly1305.
+-doc "The signature scheme of a suite, named by its curve.".
 -type sig() :: ed25519 | ed448 | p256 | p384 | p521.
+-doc "A cipher suite: its number in section 17.1 and the primitives it names. `find/1` gives one.".
 -type t() :: #{id := 1..7, kem := kem(), hash := hash(), aead := aead(), sig := sig()}.
 
 -define(TAG, 16).

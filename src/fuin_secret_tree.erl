@@ -27,12 +27,17 @@ else, so no part of it reaches a stack trace.
 
 -export_type([t/0, type/0]).
 
+-doc """
+Which of a sender's two ratchets: the one for handshake messages or the one
+for application messages.
+""".
 -type type() :: handshake | application.
 -type ratchet() :: #{
     generation := non_neg_integer(),
     secret := binary(),
     skipped := #{non_neg_integer() => {binary(), binary()}}
 }.
+-doc "A secret tree with the ratchets of the senders that have used it. A secret, see ADR 0002.".
 -opaque t() :: #{
     suite := fuin_suite:t(),
     leaves := pos_integer(),
