@@ -22,7 +22,16 @@ stays alive with it.
 -doc "What a decoder here returns for bytes it cannot read.".
 -type malformed() :: {error, malformed}.
 
--doc "Fails for a length that does not fit in 30 bits.".
+-doc """
+Fails for a length that does not fit in 30 bits.
+
+```erlang
+1> fuin_codec:encode_varint(37).
+<<37>>
+2> fuin_codec:encode_varint(15293).
+<<123,189>>
+```
+""".
 -spec encode_varint(0..16#3FFFFFFF) -> binary().
 encode_varint(N) when N >= 0 -> varint(N).
 
@@ -33,6 +42,13 @@ varint(N) when N < 16#40000000 -> <<2:2, N:30>>.
 -doc """
 A length and the bytes after it. A length not written in the fewest bytes, or
 with the two high bits set, is malformed.
+
+```erlang
+1> fuin_codec:decode_varint(<<123, 189, 9>>).
+{ok,15293,<<9>>}
+2> fuin_codec:decode_varint(<<64, 37>>).
+{error,malformed}
+```
 """.
 -spec decode_varint(binary()) -> {ok, 0..16#3FFFFFFF, binary()} | malformed().
 decode_varint(<<0:2, N:6, Rest/binary>>) -> {ok, N, Rest};
@@ -40,7 +56,14 @@ decode_varint(<<1:2, N:14, Rest/binary>>) when N >= 64 -> {ok, N, Rest};
 decode_varint(<<2:2, N:30, Rest/binary>>) when N >= 16384 -> {ok, N, Rest};
 decode_varint(_) -> {error, malformed}.
 
--doc "Fails for anything but a binary of at most 2^30 - 1 bytes.".
+-doc """
+Fails for anything but a binary of at most 2^30 - 1 bytes.
+
+```erlang
+1> fuin_codec:encode_vec(~"abc").
+<<3,97,98,99>>
+```
+""".
 -spec encode_vec(binary()) -> binary().
 encode_vec(Bytes) when is_binary(Bytes) ->
     <<(encode_varint(byte_size(Bytes)))/binary, Bytes/binary>>;
@@ -52,6 +75,13 @@ encode_vec(_) ->
 -doc """
 The bytes of a vector and the bytes after it. A length that `decode_varint/1`
 refuses, or one longer than the bytes that follow, is malformed.
+
+```erlang
+1> fuin_codec:decode_vec(<<3, "abcd">>).
+{ok,<<"abc">>,<<"d">>}
+2> fuin_codec:decode_vec(<<4, "abc">>).
+{error,malformed}
+```
 """.
 -spec decode_vec(binary()) -> {ok, binary(), binary()} | malformed().
 decode_vec(Bin) ->
