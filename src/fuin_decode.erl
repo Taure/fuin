@@ -45,6 +45,7 @@ the size of the input.
 
 -export_type([whole/1]).
 
+-doc "The result of reading a whole input: the term, or `{error, malformed}`.".
 -type whole(T) :: {ok, T} | {error, malformed}.
 -type result(T) :: {ok, T, Rest :: binary()} | {error, malformed}.
 

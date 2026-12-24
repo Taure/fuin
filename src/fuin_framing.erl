@@ -36,6 +36,11 @@ the two messages.
 
 -export_type([reason/0]).
 
+-doc """
+Why `check_public/5` refused a message: application data sent in the clear, a
+sender that may not send that content, another group or epoch, a membership
+tag that is wrong or missing, or a signature that does not verify.
+""".
 -type reason() :: application | sender | epoch | membership_tag | signature.
 
 -define(PADDING, 16#FFFF).

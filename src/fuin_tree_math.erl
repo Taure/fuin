@@ -27,6 +27,10 @@ a message checks it with `in_tree/2` first.
 
 -export_type([index/0]).
 
+-doc """
+The index of a node in the array form of a tree: leaves at even indices,
+parents at odd ones.
+""".
 -type index() :: non_neg_integer().
 
 -define(FULL(Leaves),
@@ -40,7 +44,16 @@ a message checks it with `in_tree/2` first.
 -spec in_tree(integer(), integer()) -> boolean().
 in_tree(X, Leaves) -> ?INSIDE(X, Leaves).
 
--doc "Leaves are level 0, their parents level 1, and so on up.".
+-doc """
+Leaves are level 0, their parents level 1, and so on up.
+
+```erlang
+1> fuin_tree_math:level(6).
+0
+2> fuin_tree_math:level(7).
+3
+```
+""".
 -spec level(index()) -> non_neg_integer().
 level(X) when is_integer(X), X >= 0 ->
     %% The trailing one bits of X are the trailing zero bits of X + 1.
@@ -50,7 +63,14 @@ level(X) when is_integer(X), X >= 0 ->
 -spec node_width(pos_integer()) -> pos_integer().
 node_width(Leaves) when ?FULL(Leaves) -> 2 * Leaves - 1.
 
--doc "The index of the root of a tree with that many leaves.".
+-doc """
+The index of the root of a tree with that many leaves.
+
+```erlang
+1> fuin_tree_math:root(8).
+7
+```
+""".
 -spec root(pos_integer()) -> index().
 root(Leaves) when ?FULL(Leaves) -> Leaves - 1.
 
@@ -82,6 +102,13 @@ sibling(X, Leaves) ->
 -doc """
 The ancestors of a node, nearest first, ending at the root. Fails for a node
 outside the tree.
+
+```erlang
+1> fuin_tree_math:direct_path(0, 8).
+[1,3,7]
+2> fuin_tree_math:direct_path(7, 8).
+[]
+```
 """.
 -spec direct_path(index(), pos_integer()) -> [index()].
 direct_path(X, Leaves) when ?INSIDE(X, Leaves) ->

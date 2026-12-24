@@ -46,6 +46,7 @@ proposals decides how large a group may get.
 
 -define(LEAVES, 65536).
 
+-doc "A ratchet tree. Use the functions here to read and change it.".
 -opaque t() :: #{leaves := pos_integer(), nodes := nodes()}.
 
 -type nodes() :: #{fuin_tree_math:index() => fuin_wire:tree_node()}.

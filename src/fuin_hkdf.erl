@@ -10,6 +10,7 @@ key never reaches a stack trace.
 
 -export_type([hash/0]).
 
+-doc "A hash function for HMAC and HKDF.".
 -type hash() :: sha256 | sha384 | sha512.
 
 -doc "The size of a hash output in bytes.".
