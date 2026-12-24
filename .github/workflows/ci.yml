@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: Taure/erlang-ci/.github/workflows/ci.yml@v2.13.3
+    uses: Taure/erlang-ci/.github/workflows/ci.yml@v2.14.5
     permissions:
       contents: write
       pull-requests: write
